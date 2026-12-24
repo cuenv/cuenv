@@ -30,6 +30,8 @@ on:
     - docs/wrangler.jsonc
     - docs/wrangler.jsonc/**
     - env.cue
+    - flake.lock
+    - flake.nix
     - integrations/**
     - nix/rustfmt.json
     - nix/source-files.json

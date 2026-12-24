@@ -1074,6 +1074,53 @@ nested:
     );
 }
 
+/// `regexp.Match(pattern, s)` takes the pattern first, whatever the order of
+/// the arguments in the other validators; `v & regexp.Match(s)` takes the
+/// value as the pattern. Stock CUE 0.18 gives exactly these answers.
+#[test]
+fn regexp_match_takes_the_pattern_first() {
+    let reg = DefaultStdlibRegistry::new();
+    let matches = |pattern: &str, subject: &str| {
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "regexp",
+            sym: "Match",
+            args: &[&str_v(pattern), &str_v(subject)],
+        })
+    };
+    assert_eq!(
+        matches("^build-", "build-debug"),
+        MaterializedValue::Bool(Some(true))
+    );
+    assert_eq!(
+        matches("build-debug", "^build-"),
+        MaterializedValue::Bool(Some(false))
+    );
+    assert_eq!(matches("a.c", "xabcx"), MaterializedValue::Bool(Some(true)));
+    assert_eq!(matches("a.c", "xacx"), MaterializedValue::Bool(Some(false)));
+    assert_eq!(matches("a+", "a+"), MaterializedValue::Bool(Some(true)));
+    assert_eq!(matches("a\\+", "a+"), MaterializedValue::Bool(Some(true)));
+    assert_eq!(matches("a\\+", "aa"), MaterializedValue::Bool(Some(false)));
+
+    let invalid = call_pkg_err(CallPkgErrArgs {
+        reg: &reg,
+        pkg: "regexp",
+        sym: "Match",
+        args: &[&str_v("("), &str_v("x")],
+    });
+    assert!(invalid.to_string().contains("invalid pattern"), "{invalid}");
+
+    // `v & regexp.Match("abc")`: v is the pattern, "abc" the string.
+    let constraint = make_validator(MakeValidatorArgs {
+        reg: &reg,
+        pkg: "regexp",
+        sym: "Match",
+        args: &[&str_v("abc")],
+    });
+    assert!(constraint.validate(&str_v("^a")).is_ok());
+    assert!(constraint.validate(&str_v("^b")).is_err());
+}
+
 #[test]
 fn regexp_and_strconv_packages() {
     let reg = DefaultStdlibRegistry::new();

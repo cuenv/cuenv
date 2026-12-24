@@ -37,11 +37,7 @@ pub(super) async fn filter_affected_candidates(
         }
     };
 
-    Ok(filter_with_changed_files(
-        &candidates,
-        context,
-        &changed_files,
-    ))
+    filter_with_changed_files(&candidates, context, &changed_files)
 }
 
 /// Compares the working tree with `from` (or with `HEAD` without one).
@@ -71,13 +67,19 @@ pub(super) async fn changed_scope(
     Ok(ChangeScope::compared(frame.root(), files))
 }
 
-/// Pure filtering helper given an already-resolved list of checkout-relative
+/// Filtering helper given an already-resolved list of checkout-relative
 /// changed files (also exercised directly by unit tests).
+///
+/// # Errors
+///
+/// Fails, as `cuenv ci` does, when an input only matches a changed file read
+/// from the root of the checkout: reporting the task unaffected would skip it
+/// without a word.
 pub(super) fn filter_with_changed_files(
     candidates: &[String],
     context: &TaskExecutionContext,
     changed_files: &[PathBuf],
-) -> Vec<String> {
+) -> Result<Vec<String>> {
     let frame = CheckoutFrame::around(&context.project_root);
     let Some(project_rel) = frame.place(&context.project_root) else {
         cuenv_events::emit_stderr!(format!(
@@ -86,7 +88,7 @@ pub(super) fn filter_with_changed_files(
             context.project_root.display(),
             frame.root().display()
         ));
-        return candidates.to_vec();
+        return Ok(candidates.to_vec());
     };
 
     let module_prefix = context
@@ -118,7 +120,7 @@ pub(super) fn filter_with_changed_files(
         module_root: module_prefix.as_deref().or(Some(Path::new(""))),
     };
 
-    cuenv_ci::affected::compute_affected_tasks(
+    let affected = cuenv_ci::affected::compute_affected_tasks(
         ChangedInputs {
             files: changed_files,
             project_root: &project_rel,
@@ -131,7 +133,13 @@ pub(super) fn filter_with_changed_files(
             checkout_root: Some(frame.root()),
             changed_configuration: Some(&changed_configuration),
         },
-    )
+    );
+    cuenv_ci::affected::fail_on_root_relative_inputs().map_err(|failures| {
+        cuenv_core::Error::configuration(format!(
+            "affected detection cannot compare these inputs with the changed files:\n{failures}"
+        ))
+    })?;
+    Ok(affected)
 }
 
 #[cfg(test)]
@@ -198,11 +206,12 @@ mod tests {
 
         // Changing a/lib.rs affects build_a and its dependent test_a, but not build_b.
         let affected =
-            filter_with_changed_files(&candidates, &context, &[PathBuf::from("a/lib.rs")]);
+            filter_with_changed_files(&candidates, &context, &[PathBuf::from("a/lib.rs")]).unwrap();
         assert_eq!(affected, vec!["build_a".to_string(), "test_a".to_string()]);
 
         // Changing an unrelated file affects none of the tasks with explicit inputs.
-        let none = filter_with_changed_files(&candidates, &context, &[PathBuf::from("README.md")]);
+        let none = filter_with_changed_files(&candidates, &context, &[PathBuf::from("README.md")])
+            .unwrap();
         assert_eq!(none, Vec::<String>::new());
     }
 }

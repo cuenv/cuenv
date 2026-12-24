@@ -203,6 +203,11 @@ pub mod detection;
 
 #[cfg(any(
     feature = "parsers-javascript",
+    feature = "parser-npm",
+    feature = "parser-bun",
+    feature = "parser-pnpm",
+    feature = "parser-yarn-classic",
+    feature = "parser-yarn-modern",
     feature = "parsers-rust",
     feature = "parser-cargo"
 ))]

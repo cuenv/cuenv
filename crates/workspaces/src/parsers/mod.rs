@@ -17,12 +17,26 @@
 //! the aggregate features (`parsers-rust`, `parsers-javascript`) for simplicity unless you
 //! need to minimize dependencies for a specific parser.
 
-#[cfg(feature = "parsers-javascript")]
+#[cfg(any(
+    feature = "parsers-javascript",
+    feature = "parser-npm",
+    feature = "parser-bun",
+    feature = "parser-pnpm",
+    feature = "parser-yarn-classic",
+    feature = "parser-yarn-modern"
+))]
 pub mod javascript;
 #[cfg(any(feature = "parsers-rust", feature = "parser-cargo"))]
 pub mod rust;
 
-#[cfg(feature = "parsers-javascript")]
+#[cfg(any(
+    feature = "parsers-javascript",
+    feature = "parser-npm",
+    feature = "parser-bun",
+    feature = "parser-pnpm",
+    feature = "parser-yarn-classic",
+    feature = "parser-yarn-modern"
+))]
 pub use javascript::*;
 #[cfg(any(feature = "parsers-rust", feature = "parser-cargo"))]
 pub use rust::*;

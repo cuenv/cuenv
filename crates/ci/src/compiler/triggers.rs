@@ -199,6 +199,7 @@ impl Compiler {
         }
 
         self.add_implicit_cue_trigger_paths(&mut paths);
+        self.add_nix_flake_trigger_paths(&mut paths);
         self.add_workspace_dependency_paths(&mut paths);
 
         let mut result: Vec<_> = paths.into_iter().collect();
@@ -230,6 +231,47 @@ impl Compiler {
         }
 
         paths.insert("cue.mod/**".to_string());
+    }
+
+    /// Add the path filters for a change to the Nix flake a project's runtime
+    /// resolves.
+    ///
+    /// A bare flake reference resolves to the nearest `flake.nix` at or above
+    /// the project, and a change to that flake or its lock selects every task
+    /// at runtime. Which directory holds it is known only on disk, so the
+    /// flake files of the project and of every directory above it up to the
+    /// module root are listed: a superset costs a run that selects nothing.
+    fn add_nix_flake_trigger_paths(&self, paths: &mut HashSet<String>) {
+        use cuenv_core::manifest::Runtime;
+
+        let Some(Runtime::Nix(runtime)) = &self.project.runtime else {
+            return;
+        };
+        if !(runtime.flake.is_empty() || runtime.flake == ".") {
+            return;
+        }
+        let project = self
+            .options
+            .project_path
+            .as_deref()
+            .filter(|path| !path.is_empty() && *path != ".");
+        let mut directory = project.map(PathBuf::from);
+        loop {
+            for file in ["flake.nix", "flake.lock"] {
+                let name = directory.as_ref().map_or_else(
+                    || file.to_string(),
+                    |dir| dir.join(file).to_string_lossy().replace('\\', "/"),
+                );
+                paths.insert(name);
+            }
+            directory = match directory {
+                Some(dir) => dir
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .map(Path::to_path_buf),
+                None => break,
+            };
+        }
     }
 
     /// What the project's instance is built from, when it can be loaded.
@@ -289,27 +331,28 @@ impl Compiler {
             .or_else(|| self.options.project_root.clone())
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let workspace: Option<Workspace> = PackageJsonDiscovery
-            .discover(&module_root)
-            .ok()
-            .or_else(|| PnpmWorkspaceDiscovery.discover(&module_root).ok())
-            .or_else(|| CargoTomlDiscovery.discover(&module_root).ok());
-
-        let Some(workspace) = workspace else {
-            return;
-        };
+        // Every kind of workspace the module holds counts: a `package.json`
+        // without a `workspaces` field is not the JS workspace, and a module
+        // of JS and Rust members has both. Each one that has the project as a
+        // member adds the paths of what the project depends on.
+        let workspaces: [Option<Workspace>; 3] = [
+            PackageJsonDiscovery.discover(&module_root).ok(),
+            PnpmWorkspaceDiscovery.discover(&module_root).ok(),
+            CargoTomlDiscovery.discover(&module_root).ok(),
+        ];
 
         let project_path_buf = Path::new(project_path);
-        let Some(current_member) = workspace.find_member_by_path(project_path_buf) else {
-            return;
-        };
-
-        for dep_path in workspace.resolve_workspace_dependency_paths(&current_member.name) {
-            let dep_path = dep_path.to_string_lossy();
-            paths.extend(
-                trigger_paths_for_input(Some(&dep_path), "")
-                    .unwrap_or_else(|| vec![directory_filter(&[])]),
-            );
+        for workspace in workspaces.into_iter().flatten() {
+            let Some(current_member) = workspace.find_member_by_path(project_path_buf) else {
+                continue;
+            };
+            for dep_path in workspace.resolve_workspace_dependency_paths(&current_member.name) {
+                let dep_path = dep_path.to_string_lossy();
+                paths.extend(
+                    trigger_paths_for_input(Some(&dep_path), "")
+                        .unwrap_or_else(|| vec![directory_filter(&[])]),
+                );
+            }
         }
     }
 

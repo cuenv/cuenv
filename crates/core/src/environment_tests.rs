@@ -689,3 +689,50 @@ async fn a_secret_that_fails_to_resolve_is_named_by_its_variable() {
     assert!(message.contains("'API_TOKEN'"), "{message}");
     assert!(!message.contains("'secret'"), "{message}");
 }
+
+#[cfg(unix)]
+mod executable_lookup {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::Environment;
+
+    fn executable(path: &std::path::Path) {
+        fs::write(path, "#!/bin/sh\n").expect("write executable");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    #[test]
+    fn a_bare_name_is_searched_on_the_path_and_a_relative_path_is_not() {
+        let tools = tempfile::tempdir().expect("tempdir");
+        executable(&tools.path().join("which-copy"));
+        let mut environment = Environment::new();
+        environment.set("PATH".to_string(), tools.path().display().to_string());
+
+        assert_eq!(
+            environment.resolve_command("which-copy"),
+            tools.path().join("which-copy").display().to_string(),
+            "a bare name is looked up on the PATH"
+        );
+        for named_path in ["./which-copy", "bin/which-copy", "../which-copy"] {
+            assert_eq!(
+                environment.resolve_command(named_path),
+                named_path,
+                "a path is left for the directory the program starts in"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_relative_path_is_not_found_through_the_path() {
+        let tools = tempfile::tempdir().expect("tempdir");
+        executable(&tools.path().join("only-on-path"));
+        let mut environment = Environment::new();
+        environment.set("PATH".to_string(), tools.path().display().to_string());
+
+        assert_eq!(
+            environment.resolve_command("./only-on-path"),
+            "./only-on-path"
+        );
+    }
+}

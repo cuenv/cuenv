@@ -218,6 +218,16 @@ where
     } = callbacks;
     let plans = graph.cleanup_plan().map_err(E::from)?;
     let parallel_groups = graph.parallel_groups().map_err(E::from)?;
+    // What a task waits for is what the graph says, not what the task names:
+    // a task that depends on a group waits for each task of the group, and a
+    // step of a sequence for the step before it.
+    let mut prerequisites: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (prerequisite, dependent) in graph.dependency_edges() {
+        prerequisites
+            .entry(dependent)
+            .or_default()
+            .push(prerequisite);
+    }
     let mut state: WalkState<O> = WalkState::new();
 
     let walked: Result<(), E> = 'walk: {
@@ -228,11 +238,10 @@ where
             let mut queue: std::collections::VecDeque<_> = group
                 .into_iter()
                 .filter_map(|node| {
-                    let failing_dep = node
-                        .task
-                        .dependency_names()
-                        .find(|dep| state.tainted.contains(*dep))
-                        .map(str::to_string);
+                    let failing_dep = prerequisites
+                        .get(node.name.as_str())
+                        .and_then(|names| names.iter().find(|name| state.tainted.contains(**name)))
+                        .map(|name| (*name).to_string());
                     if let Some(dep) = failing_dep {
                         cuenv_events::emit_task_skipped!(
                             &node.name,
@@ -255,9 +264,19 @@ where
             }
 
             let mut join_set: JoinSet<Result<(String, O), E>> = JoinSet::new();
+            // How many tasks run now in each group that has a limit.
+            let mut running_in_groups: HashMap<String, usize> = HashMap::new();
 
             while !queue.is_empty() || !join_set.is_empty() {
-                while let Some(node) = queue.pop_front() {
+                // A task waits while a group around it is at its limit, and
+                // a task that does not wait goes ahead of it.
+                while let Some(position) = queue
+                    .iter()
+                    .position(|node| room_in_groups(graph, &node.name, &running_in_groups))
+                {
+                    let Some(node) = queue.remove(position) else {
+                        break;
+                    };
                     let prepared = match prepare_node(node, &state.outcomes_by_name) {
                         Ok(p) => p,
                         Err(err) => {
@@ -267,6 +286,9 @@ where
                     };
                     let name = prepared.name.clone();
                     state.started.insert(name.clone());
+                    for (group, _) in graph.group_limits_of(&name) {
+                        *running_in_groups.entry(group).or_default() += 1;
+                    }
                     let runner = run_node.clone();
                     join_set.spawn(async move {
                         let outcome = runner(prepared).await?;
@@ -294,6 +316,11 @@ where
                 };
                 match joined {
                     Ok(Ok((name, outcome))) => {
+                        for (group, _) in graph.group_limits_of(&name) {
+                            if let Some(running) = running_in_groups.get_mut(&group) {
+                                *running = running.saturating_sub(1);
+                            }
+                        }
                         let success = outcome.is_success();
                         let continue_on_error = outcome.continue_on_error();
                         if !success {
@@ -362,6 +389,18 @@ where
         interrupted: state.interrupted,
         cut_short: state.cut_short,
     })
+}
+
+/// Whether a task may start without any group around it going over its limit.
+fn room_in_groups<T: TaskNodeData>(
+    graph: &TaskGraph<T>,
+    task: &str,
+    running: &HashMap<String, usize>,
+) -> bool {
+    graph
+        .group_limits_of(task)
+        .iter()
+        .all(|(group, limit)| running.get(group).copied().unwrap_or(0) < *limit)
 }
 
 /// Resolves when the run is asked to stop; never when it cannot be.

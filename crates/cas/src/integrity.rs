@@ -80,6 +80,38 @@ pub async fn missing_blobs(cas: &dyn Cas, result: &ActionResult) -> Result<Vec<D
     Ok(inventory.missing)
 }
 
+/// The output directories of `result` whose `Tree` and advertised root
+/// `Directory` digest do not describe the same directory.
+///
+/// An action result names an output directory twice: by the `Tree` that
+/// restoring it reads, and by the root digest that staging it for a consumer
+/// reads. Each can be a valid object while the pair disagrees, and then the
+/// workspace and the consumers would see different contents. A result without
+/// a root digest has nothing to compare and is not reported.
+///
+/// This reads one `Tree` blob per output directory that has a root digest, so
+/// it is meant for a result that comes from outside this machine.
+///
+/// # Errors
+///
+/// Returns an error if a `Tree` blob cannot be read or decoded.
+pub async fn inconsistent_roots(cas: &dyn Cas, result: &ActionResult) -> Result<Vec<String>> {
+    let mut inconsistent = Vec::new();
+    for directory in &result.output_directories {
+        let Some(advertised) = &directory.root_directory_digest else {
+            continue;
+        };
+        let tree =
+            crate::merkle::decode_tree(&cas.get(&directory.tree_digest).await?).map_err(|e| {
+                Error::serialization(format!("decode Tree {}: {e}", directory.tree_digest))
+            })?;
+        if &crate::merkle::directory_digest(&tree.root)? != advertised {
+            inconsistent.push(directory.path.clone());
+        }
+    }
+    Ok(inconsistent)
+}
+
 /// Digests referenced directly by `result` that `cas` does not hold, without
 /// walking into output directories.
 ///
@@ -524,6 +556,62 @@ mod tests {
         assert_eq!(
             missing_blobs(&cas, &result).await.unwrap(),
             vec![built.root_directory_digest]
+        );
+    }
+    async fn tree_of_one_file(cas: &LocalCas, name: &str, content: &[u8]) -> (Digest, Digest) {
+        let root = Directory {
+            files: vec![FileNode {
+                name: name.into(),
+                digest: cas.put_bytes(content).await.unwrap(),
+                is_executable: false,
+            }],
+            directories: vec![],
+            symlinks: vec![],
+        };
+        let root_digest = crate::digest::digest_of(&root).unwrap();
+        let tree = Tree {
+            root,
+            children: vec![],
+        };
+        let tree_digest = cas
+            .put_bytes(&tree.to_canonical_bytes().unwrap())
+            .await
+            .unwrap();
+        (tree_digest, root_digest)
+    }
+
+    #[tokio::test]
+    async fn a_tree_and_a_root_that_name_different_directories_are_reported() {
+        let tmp = TempDir::new().unwrap();
+        let cas = LocalCas::open(tmp.path()).unwrap();
+        let (alpha_tree, alpha_root) = tree_of_one_file(&cas, "f", b"alpha").await;
+        let (beta_tree, beta_root) = tree_of_one_file(&cas, "f", b"beta").await;
+
+        let mut result = result_with_output(cas.put_bytes(b"fine").await.unwrap());
+        let output = |tree_digest: &Digest, root: Option<&Digest>| OutputDirectory {
+            path: "dist".into(),
+            tree_digest: tree_digest.clone(),
+            root_directory_digest: root.cloned(),
+        };
+
+        // Both objects are valid and present; only the pair disagrees.
+        result.output_directories = vec![output(&alpha_tree, Some(&beta_root))];
+        assert_eq!(missing_blobs(&cas, &result).await.unwrap().len(), 1);
+        assert_eq!(
+            inconsistent_roots(&cas, &result).await.unwrap(),
+            vec!["dist".to_string()]
+        );
+
+        // A matching pair, and an older result with no root, are not.
+        result.output_directories = vec![output(&alpha_tree, Some(&alpha_root))];
+        assert_eq!(
+            inconsistent_roots(&cas, &result).await.unwrap(),
+            Vec::<String>::new()
+        );
+        result.output_directories = vec![output(&beta_tree, None)];
+        assert_eq!(
+            inconsistent_roots(&cas, &result).await.unwrap(),
+            Vec::<String>::new()
         );
     }
 }

@@ -293,13 +293,7 @@ async fn resolve_affected_tasks(
     input: &TaskExecutionInput<'_>,
     context: &TaskExecutionContext,
 ) -> Result<Option<TaskResolution>> {
-    let mut candidates: Vec<String> = context
-        .local_tasks
-        .tasks
-        .iter()
-        .filter(|(_, node)| matches!(node, TaskNode::Task(_)))
-        .map(|(name, _)| name.clone())
-        .collect();
+    let mut candidates: Vec<String> = context.local_tasks.tasks.keys().cloned().collect();
     candidates.sort();
 
     let affected =

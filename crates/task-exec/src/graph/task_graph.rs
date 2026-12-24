@@ -357,6 +357,44 @@ mod tests {
     }
 
     #[test]
+    fn output_ref_deps_reach_the_same_closure_in_every_order() {
+        // c reads b's output and b reads a's, and only c is asked for.
+        // Whichever order the references are listed in, a and b are pulled
+        // in and ordered before the task that reads them.
+        let reads = [
+            OutputRefDep::new("b", "a"),
+            OutputRefDep::new("c", "b"),
+            OutputRefDep::new("d", "c"),
+        ];
+        let orders: [[usize; 3]; 6] = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        for order in orders {
+            let mut tasks = Tasks::new();
+            for name in ["a", "b", "c", "d"] {
+                tasks.tasks.insert(
+                    name.into(),
+                    TaskNode::Task(Box::new(test_utils::create_task(name, vec![], vec![]))),
+                );
+            }
+            let mut graph = TaskGraph::new();
+            graph.build_for_task("d", &tasks).unwrap();
+
+            let listed: Vec<OutputRefDep> = order.iter().map(|&i| reads[i].clone()).collect();
+            graph.add_output_ref_deps(&listed, &tasks).unwrap();
+
+            let sorted = graph.topological_sort().unwrap();
+            let names: Vec<_> = sorted.iter().map(|n| n.name.as_str()).collect();
+            assert_eq!(names, ["a", "b", "c", "d"], "listed as {order:?}");
+        }
+    }
+
+    #[test]
     fn output_ref_deps_skips_when_source_not_in_graph() {
         // If the source (from) task isn't in the current graph, the pair is
         // ignored (we shouldn't pull unrelated tasks into the graph).

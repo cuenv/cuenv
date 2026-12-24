@@ -76,7 +76,7 @@ pub struct CiArgs {
     #[arg(long, default_value = ".", value_name = "PATH")]
     pub path: String,
 
-    /// Name of the CUE package to evaluate.
+    /// Name of the CUE package to evaluate. CI reads only `cuenv`; any other value is refused.
     #[arg(long, default_value = "cuenv", value_name = "PACKAGE")]
     pub package: String,
 

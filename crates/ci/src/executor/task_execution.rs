@@ -19,7 +19,7 @@ use cuenv_task_exec::cache::TaskCacheConfig;
 use cuenv_task_exec::cache_setup::{
     CacheRemote, TaskCacheContext, build_task_cache, resolve_runtime_cache_identity,
 };
-use cuenv_task_exec::graph_walk::{WalkCallbacks, WalkPolicy};
+use cuenv_task_exec::graph_walk::{WalkCallbacks, WalkOutcome, WalkPolicy};
 use cuenv_task_exec::{
     ChangeScope, ExecutorConfig, ExternalCachePolicy, ProjectExecution, RootProject, ScopeProject,
     TaskExecutor, TaskIndex, TaskScope,
@@ -394,7 +394,13 @@ async fn execute_task_with_deps(
                 let run = Arc::clone(&run);
                 move |node: cuenv_task_graph::GraphNode<Task>| {
                     let run = Arc::clone(&run);
-                    async move { run.execute(&node).await }
+                    async move {
+                        let continue_on_error = node.task.continue_on_error;
+                        run.execute(&node).await.map(|output| PipelineOutcome {
+                            output,
+                            continue_on_error,
+                        })
+                    }
                 }
             },
             from_join_error: |err: tokio::task::JoinError| {
@@ -411,9 +417,13 @@ async fn execute_task_with_deps(
     let first_failure = summary
         .outcomes
         .iter()
-        .find(|(_, output)| !output.success)
-        .map(|(_, output)| output.clone());
-    let mut outputs: HashMap<String, TaskOutput> = summary.outcomes.into_iter().collect();
+        .find(|(_, outcome)| !outcome.output.success)
+        .map(|(_, outcome)| outcome.output.clone());
+    let mut outputs: HashMap<String, TaskOutput> = summary
+        .outcomes
+        .into_iter()
+        .map(|(name, outcome)| (name, outcome.output))
+        .collect();
 
     if let Some(failed) = first_failure {
         return Ok(failed);
@@ -456,6 +466,24 @@ fn group_output(
         output.duration_ms = output.duration_ms.max(member.duration_ms);
     }
     Ok(output)
+}
+
+/// What one task of a pipeline's graph came to, and whether the run goes on
+/// past its failure.
+#[derive(Clone)]
+struct PipelineOutcome {
+    output: TaskOutput,
+    continue_on_error: bool,
+}
+
+impl WalkOutcome for PipelineOutcome {
+    fn is_success(&self) -> bool {
+        self.output.success
+    }
+
+    fn continue_on_error(&self) -> bool {
+        self.continue_on_error
+    }
 }
 
 /// What the tasks of one pipeline task's graph run with.

@@ -22,18 +22,21 @@ impl TaskPath {
         }
 
         let normalized = raw.replace(':', ".");
-        let segments: Vec<String> = normalized
-            .split('.')
-            .filter(|s| !s.is_empty())
-            .map(|s| s.trim().to_string())
-            .collect();
+        let segments: Vec<String> = normalized.split('.').map(str::to_string).collect();
 
-        if segments.is_empty() {
+        // A name is its segments exactly. Leaving out an empty one or trimming
+        // a blank would let `a..b`, `a.` and ` a` all mean `a.b` or `a`, in
+        // some commands and not in others.
+        if segments.iter().all(String::is_empty) {
             return Err(Error::configuration("Task name cannot be empty"));
         }
-
         for segment in &segments {
             validate_segment(segment)?;
+            if segment.trim() != segment {
+                return Err(Error::configuration(format!(
+                    "Task name segment '{segment}' may not start or end with whitespace"
+                )));
+            }
         }
 
         Ok(Self { segments })
@@ -167,9 +170,15 @@ impl TaskIndex {
     /// dependency name is not a valid task path (see [`TaskPath::parse`] and
     /// [`TaskPath::join`]).
     pub fn build(tasks: &HashMap<String, TaskNode>) -> Result<Self> {
-        let mut entries = BTreeMap::new();
+        let mut entries = Entries::default();
 
-        for (name, node) in tasks {
+        // Hash order must not decide anything: visit the tasks in name order,
+        // so that the same definitions give the same index and, when two
+        // names collide, the same error.
+        let mut names: Vec<&String> = tasks.keys().collect();
+        names.sort();
+        for name in names {
+            let node = &tasks[name];
             // Strip _ prefix for display/execution name
             let (display_name, original_name) = if let Some(stripped) = name.strip_prefix('_') {
                 (stripped.to_string(), name.clone())
@@ -185,10 +194,13 @@ impl TaskIndex {
                 path: &path,
                 original_name,
                 source_file,
+                spelled: format!("task {name:?}"),
+                listing: Listing::Own,
             };
             let _ = canonicalize_node(node, &mut entries, origin)?;
         }
 
+        let entries = entries.by_name;
         let steps = sequence_steps(entries.values());
         Ok(Self { entries, steps })
     }
@@ -307,17 +319,70 @@ struct NodeOrigin<'origin> {
     path: &'origin TaskPath,
     original_name: String,
     source_file: Option<String>,
+    /// How the definition spells the node, for the error when two nodes
+    /// end up with one name.
+    spelled: String,
+    listing: Listing,
+}
+
+/// Whether a node is listed under its own name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    Own,
+    /// A step of a sequence: the sequence is listed under the name, and the
+    /// step is reached as `name[index]`.
+    StepOfSequence,
+}
+
+/// The listed nodes, and how each one was written.
+#[derive(Default)]
+struct Entries {
+    by_name: BTreeMap<String, IndexedTask>,
+    spelled: BTreeMap<String, String>,
+}
+
+impl Entries {
+    /// List `entry` under its name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when another node already has the name. Two tasks
+    /// that are one name are not two tasks: whichever the index kept, a task
+    /// that depends on the other would run a different command than the one
+    /// it named, and say it succeeded.
+    fn record(&mut self, entry: IndexedTask, spelled: String) -> Result<()> {
+        if let Some(first) = self.spelled.get(&entry.name) {
+            let place =
+                |source: Option<&str>| source.map_or_else(String::new, |s| format!(" ({s})"));
+            let earlier = place(
+                self.by_name
+                    .get(&entry.name)
+                    .and_then(|first| first.source_file.as_deref()),
+            );
+            return Err(Error::configuration(format!(
+                "Task name '{}' is ambiguous: it is written as {first}{earlier} and as {spelled}{}. \
+                 Rename one of them, so that each name is one task.",
+                entry.name,
+                place(entry.source_file.as_deref()),
+            )));
+        }
+        self.spelled.insert(entry.name.clone(), spelled);
+        self.by_name.insert(entry.name.clone(), entry);
+        Ok(())
+    }
 }
 
 fn canonicalize_node(
     node: &TaskNode,
-    entries: &mut BTreeMap<String, IndexedTask>,
+    entries: &mut Entries,
     origin: NodeOrigin<'_>,
 ) -> Result<TaskNode> {
     let NodeOrigin {
         path,
         original_name,
         source_file,
+        spelled,
+        listing,
     } = origin;
     match node {
         TaskNode::Task(task) => {
@@ -343,17 +408,19 @@ fn canonicalize_node(
                 clone
             };
 
-            let name = path.canonical();
-            entries.insert(
-                name.clone(),
-                IndexedTask {
-                    name,
-                    original_name,
-                    node: TaskNode::Task(Box::new(canon_task.clone())),
-                    is_group: false,
-                    source_file,
-                },
-            );
+            if listing == Listing::Own {
+                let name = path.canonical();
+                entries.record(
+                    IndexedTask {
+                        name,
+                        original_name,
+                        node: TaskNode::Task(Box::new(canon_task.clone())),
+                        is_group: false,
+                        source_file,
+                    },
+                    spelled,
+                )?;
+            }
             Ok(TaskNode::Task(Box::new(canon_task)))
         }
         TaskNode::Group(group) => {
@@ -370,6 +437,8 @@ fn canonicalize_node(
                         path: &child_path,
                         original_name: child_original,
                         source_file: child_source,
+                        spelled: format!("child {child_name:?} of group {:?}", path.canonical()),
+                        listing: Listing::Own,
                     },
                 )?;
                 canon_children.insert(child_name.clone(), canon_child);
@@ -383,16 +452,18 @@ fn canonicalize_node(
                 max_concurrency: group.max_concurrency,
                 description: group.description.clone(),
             });
-            entries.insert(
-                name.clone(),
-                IndexedTask {
-                    name,
-                    original_name,
-                    node: node.clone(),
-                    is_group: true,
-                    source_file,
-                },
-            );
+            if listing == Listing::Own {
+                entries.record(
+                    IndexedTask {
+                        name,
+                        original_name,
+                        node: node.clone(),
+                        is_group: true,
+                        source_file,
+                    },
+                    spelled,
+                )?;
+            }
 
             Ok(node)
         }
@@ -411,6 +482,8 @@ fn canonicalize_node(
                         path,
                         original_name: original_name.clone(),
                         source_file: child_source,
+                        spelled: spelled.clone(),
+                        listing: Listing::StepOfSequence,
                     },
                 )?;
                 canon_children.push(canon_child);
@@ -418,16 +491,18 @@ fn canonicalize_node(
 
             let name = path.canonical();
             let node = TaskNode::Sequence(canon_children);
-            entries.insert(
-                name.clone(),
-                IndexedTask {
-                    name,
-                    original_name,
-                    node: node.clone(),
-                    is_group: true,
-                    source_file,
-                },
-            );
+            if listing == Listing::Own {
+                entries.record(
+                    IndexedTask {
+                        name,
+                        original_name,
+                        node: node.clone(),
+                        is_group: true,
+                        source_file,
+                    },
+                    spelled,
+                )?;
+            }
 
             Ok(node)
         }

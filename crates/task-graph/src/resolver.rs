@@ -32,6 +32,9 @@ pub enum TaskResolution<T: TaskNodeData> {
         children: Vec<String>,
         /// Group-level dependencies applied to all children.
         depends_on: Vec<String>,
+        /// How many tasks of the group, at any depth, may run at once.
+        /// `None` or `Some(0)` leaves the group without a limit of its own.
+        max_concurrency: Option<u32>,
     },
 }
 
