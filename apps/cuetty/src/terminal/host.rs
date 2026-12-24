@@ -1227,7 +1227,21 @@ mod tests {
 
     #[cfg(unix)]
     fn wait_for_text(session: &mut RioTerminalSession, expected: &str) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let window = std::time::Duration::from_secs(5);
+        if let Err(text) = try_wait_for_text(session, expected, window) {
+            panic!("missing {expected:?} in {text:?}");
+        }
+    }
+
+    /// Polls the frame for `expected` for up to `window`. On a miss, returns the last
+    /// frame's text.
+    #[cfg(unix)]
+    fn try_wait_for_text(
+        session: &mut RioTerminalSession,
+        expected: &str,
+        window: std::time::Duration,
+    ) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + window;
         loop {
             let frame = session.frame();
             frame
@@ -1235,12 +1249,11 @@ mod tests {
                 .expect("PTY output must produce a valid frame");
             let text = frame_text(&frame);
             if text.contains(expected) {
-                return;
+                return Ok(());
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "missing {expected:?} in {text:?}"
-            );
+            if std::time::Instant::now() >= deadline {
+                return Err(text);
+            }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
@@ -1678,10 +1691,24 @@ sleep 5
         let frame = session.frame();
         assert_eq!(frame.dimensions.columns, 50);
         assert_eq!(frame.dimensions.rows, 10);
-        session
-            .write(b"size\r".to_vec())
-            .expect("fixture command should reach the PTY");
-        wait_for_text(&mut session, "M0-SIZE:10 50");
+        // Rio's PTY writer hands a resize to its reader thread and writes the pending
+        // input at once, so a command typed right after `resize` can reach the child
+        // before the new size is applied to the PTY. What the session promises is that
+        // the child learns the size, so ask again until it reports it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            session
+                .write(b"size\r".to_vec())
+                .expect("fixture command should reach the PTY");
+            let window = std::time::Duration::from_millis(250);
+            match try_wait_for_text(&mut session, "M0-SIZE:10 50", window) {
+                Ok(()) => break,
+                Err(text) => assert!(
+                    std::time::Instant::now() < deadline,
+                    "the child never reported \"M0-SIZE:10 50\" in {text:?}"
+                ),
+            }
+        }
         session.close().expect("close should succeed");
     }
 
