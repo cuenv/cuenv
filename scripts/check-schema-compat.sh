@@ -25,7 +25,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 repo="$(pwd)"
 
-cue_versions="${CUENV_SCHEMA_COMPAT_CUE:-v0.18.0-rc.4}"
+cue_versions="${CUENV_SCHEMA_COMPAT_CUE:-v0.18.0-rc.4 v0.18.0}"
 module_language="v0.18.0"
 cache="${CUENV_SCHEMA_COMPAT_CACHE:-${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/cuenv/schema-compat}"
 eval_timeout="${CUENV_SCHEMA_COMPAT_TIMEOUT:-60}"
@@ -83,15 +83,6 @@ for version in $cue_versions; do
 	fi
 done
 
-# --- The module as a release publishes it ------------------------------------
-
-# A release publishes every tracked file, tests included, and `cue mod publish`
-# refuses a module that imports a package none of its dependencies provides.
-# The copy published below leaves tests out, so check the module itself.
-if ! CUE_REGISTRY=none "${cue[$newest]}" mod tidy --check >"$work/tidy.err" 2>&1; then
-	record_failure "the module is not tidy, so a release cannot publish it: $(head -n2 "$work/tidy.err" | tr '\n' ' ')"
-fi
-
 # --- Publish the working tree to an in-memory registry ----------------------
 
 # Create the log first: the background job opens it asynchronously.
@@ -111,16 +102,43 @@ fi
 export CUE_REGISTRY="$address+insecure"
 export CUE_CACHE_DIR="$work/cue-cache"
 
-# Every CUE file of the module, as a consumer would fetch it.
+# Every CUE file of the module, as a consumer would fetch it. A release leaves
+# out every directory whose CUE imports a package cuenv generates for
+# infrastructure (`cue.mod/gen`, never committed): the registry cannot hold it
+# and no consumer could load it. The rule is the one in
+# crates/release/src/backends/cue.rs (`GENERATED_IMPORT`); keep them equal.
+generated_import='"registry.terraform.io/'
+cue_files="$work/cue-files"
+find . -name '*.cue' \
+	-not -path './cue.mod/*' -not -path './.git/*' -not -path './tests/*' \
+	-not -path './target/*' -not -path '*/node_modules/*' | sed 's|^\./||' | sort >"$cue_files"
+excluded_dirs="$work/excluded-dirs"
+: >"$excluded_dirs"
+while IFS= read -r file; do
+	if grep -qF "$generated_import" "$file"; then
+		dirname "$file" >>"$excluded_dirs"
+	fi
+done <"$cue_files"
 module="$work/module"
 mkdir -p "$module/cue.mod"
 while IFS= read -r file; do
+	if grep -qxF "$(dirname "$file")" "$excluded_dirs"; then
+		continue
+	fi
 	mkdir -p "$module/$(dirname "$file")"
 	cp "$file" "$module/$file"
-done < <(find . -name '*.cue' \
-	-not -path './cue.mod/*' -not -path './.git/*' -not -path './tests/*' \
-	-not -path './target/*' -not -path '*/node_modules/*' | sed 's|^\./||')
+done <"$cue_files"
 sed 's/kind: "git"/kind: "self"/' cue.mod/module.cue >"$module/cue.mod/module.cue"
+[[ -s "$cue_files" ]] || {
+	printf 'schema-compat: no CUE files selected for the published module\n' >&2
+	exit 1
+}
+
+# `cue mod publish` refuses a module that imports a package none of its
+# dependencies provides, so check the module a release publishes is tidy.
+if ! (cd "$module" && CUE_REGISTRY=none "${cue[$newest]}" mod tidy --check) >"$work/tidy.err" 2>&1; then
+	record_failure "the module is not tidy, so a release cannot publish it: $(head -n2 "$work/tidy.err" | tr '\n' ' ')"
+fi
 (cd "$module" && "${cue[$newest]}" mod publish v1.0.0 >/dev/null)
 
 # --- Fixtures ----------------------------------------------------------------
