@@ -2242,6 +2242,7 @@ impl GitHubActionsEmitter {
     pub fn serialize_workflow_with_pins(&self, workflow: &Workflow) -> EmitterResult<String> {
         Self::validate_job_output_references(workflow)?;
         let mut pinned = workflow.clone();
+        pinned.pin_manual_tag();
         let mut tag_comments: Vec<(String, String)> = Vec::new();
 
         for job in pinned.jobs.values_mut() {

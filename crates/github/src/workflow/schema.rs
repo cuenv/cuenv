@@ -44,7 +44,62 @@ pub struct Workflow {
     pub jobs: IndexMap<String, Job>,
 }
 
+/// The `workflow_dispatch` input that names the tag a manual run releases.
+const TAG_INPUT: &str = "tag_name";
+
+/// The condition that is true for a manual run.
+const MANUAL: &str = "github.event_name == 'workflow_dispatch'";
+
 impl Workflow {
+    /// Make a manual run act on the tag it was given.
+    ///
+    /// A workflow with a `tag_name` dispatch input would otherwise ignore the
+    /// input: every checkout takes the branch the run was dispatched from and
+    /// the tasks read that branch as the release tag. For a manual run each
+    /// checkout without its own `ref` takes `refs/tags/<tag_name>`, which fails
+    /// when the tag does not exist, and `GITHUB_REF_NAME` and `GITHUB_REF_TYPE`
+    /// describe the tag. A run started by any other event is unchanged.
+    pub fn pin_manual_tag(&mut self) {
+        let has_input = self
+            .on
+            .workflow_dispatch
+            .as_ref()
+            .is_some_and(|dispatch| dispatch.inputs.contains_key(TAG_INPUT));
+        if !has_input {
+            return;
+        }
+        let checkout_ref = format!(
+            "${{{{ {MANUAL} && format('refs/tags/{{0}}', inputs.{TAG_INPUT}) || github.ref }}}}"
+        );
+        let ref_name = format!("${{{{ {MANUAL} && inputs.{TAG_INPUT} || github.ref_name }}}}");
+        let ref_type = format!("${{{{ {MANUAL} && 'tag' || github.ref_type }}}}");
+        for job in self.jobs.values_mut() {
+            for step in &mut job.steps {
+                if step
+                    .uses
+                    .as_deref()
+                    .is_some_and(|uses| uses.starts_with("actions/checkout@"))
+                    && !step.with_inputs.contains_key("ref")
+                {
+                    step.with_inputs.insert(
+                        "ref".to_string(),
+                        serde_yaml::Value::String(checkout_ref.clone()),
+                    );
+                }
+                if let Some(value) = step.env.get_mut("GITHUB_REF_NAME")
+                    && value == "${{ github.ref_name }}"
+                {
+                    value.clone_from(&ref_name);
+                }
+                if let Some(value) = step.env.get_mut("GITHUB_REF_TYPE")
+                    && value == "${{ github.ref_type }}"
+                {
+                    value.clone_from(&ref_type);
+                }
+            }
+        }
+    }
+
     /// Serialize workflow to YAML with generation header.
     ///
     /// # Errors
@@ -664,6 +719,88 @@ mod tests {
         assert!(yaml.contains("runs-on: ubuntu-latest"));
         assert!(yaml.contains("needs:"));
         assert!(yaml.contains("- build"));
+    }
+
+    fn tag_workflow(with_input: bool) -> Workflow {
+        let mut dispatch = WorkflowDispatchTrigger::default();
+        if with_input {
+            dispatch.inputs.insert(
+                "tag_name".to_string(),
+                WorkflowInput {
+                    description: "Tag to release".to_string(),
+                    required: Some(true),
+                    default: None,
+                    input_type: Some("string".to_string()),
+                    options: None,
+                },
+            );
+        }
+        let job = Job {
+            permissions: None,
+            name: None,
+            runs_on: RunsOn::Label("ubuntu-latest".to_string()),
+            needs: vec![],
+            if_condition: None,
+            outputs: IndexMap::new(),
+            strategy: None,
+            environment: None,
+            container: None,
+            defaults: None,
+            env: IndexMap::new(),
+            concurrency: None,
+            continue_on_error: None,
+            timeout_minutes: None,
+            steps: vec![
+                Step::uses("actions/checkout@v7"),
+                Step::uses("actions/checkout@v7")
+                    .with_input("ref", serde_yaml::Value::String("main".to_string())),
+                Step::run("publish")
+                    .with_env("GITHUB_REF_NAME", "${{ github.ref_name }}")
+                    .with_env("GITHUB_REF_TYPE", "${{ github.ref_type }}"),
+            ],
+        };
+        Workflow {
+            name: "release".to_string(),
+            run_name: None,
+            on: WorkflowTriggers {
+                workflow_dispatch: Some(dispatch),
+                ..Default::default()
+            },
+            concurrency: None,
+            permissions: None,
+            env: IndexMap::new(),
+            jobs: IndexMap::from([("publish".to_string(), job)]),
+        }
+    }
+
+    #[test]
+    fn a_manual_run_checks_out_and_names_the_tag_it_was_given() {
+        let mut workflow = tag_workflow(true);
+        workflow.pin_manual_tag();
+        let steps = &workflow.jobs["publish"].steps;
+
+        let checkout = steps[0].with_inputs["ref"].as_str().unwrap();
+        assert!(checkout.contains("refs/tags/{0}"), "{checkout}");
+        assert!(checkout.contains("inputs.tag_name"), "{checkout}");
+        assert!(checkout.contains("github.ref"), "{checkout}");
+        // A checkout with its own ref keeps it.
+        assert_eq!(steps[1].with_inputs["ref"].as_str(), Some("main"));
+        let name = &steps[2].env["GITHUB_REF_NAME"];
+        assert!(
+            name.contains("inputs.tag_name") && name.contains("github.ref_name"),
+            "{name}"
+        );
+        assert!(steps[2].env["GITHUB_REF_TYPE"].contains("'tag'"));
+    }
+
+    #[test]
+    fn a_workflow_without_a_tag_input_is_left_alone() {
+        let mut workflow = tag_workflow(false);
+        workflow.pin_manual_tag();
+        let steps = &workflow.jobs["publish"].steps;
+
+        assert!(!steps[0].with_inputs.contains_key("ref"));
+        assert_eq!(steps[2].env["GITHUB_REF_NAME"], "${{ github.ref_name }}");
     }
 
     #[test]
