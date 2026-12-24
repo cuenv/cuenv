@@ -48,6 +48,13 @@ impl OnePasswordResolver {
         Self::default()
     }
 
+    #[cfg(test)]
+    fn with_patience(patience: super::cli::Patience) -> Self {
+        Self {
+            cli: CliResolver::with_patience(patience),
+        }
+    }
+
     /// Resolve a secret through the `op` CLI.
     async fn resolve_with_config(
         &self,
@@ -145,6 +152,13 @@ case "$cmd" in
     ;;
   read)
     printf "read:%s\n" "$1" >> "$OP_TEST_LOG"
+    if [ "x$OP_TEST_HANG_READ" = "x1" ]; then
+      printf "%s\n" "$$" > "$OP_TEST_PIDFILE"
+      exec sleep 30
+    fi
+    if [ "x$OP_TEST_EMPTY_READ" = "x1" ]; then
+      exit 0
+    fi
     if [ "x$OP_TEST_FAIL_READ" = "x1" ]; then
       printf "read failed: token=LEAKED-STDERR-VALUE\n" >&2
       exit 1
@@ -317,6 +331,98 @@ esac
     fn test_config_unicode_reference() {
         let config = OnePasswordConfig::new("op://vault/项目/密码");
         assert_eq!(config.reference, "op://vault/项目/密码");
+    }
+
+    #[cfg(unix)]
+    fn process_is_running(pid: &str) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_op_that_never_answers_is_stopped_and_the_secret_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        write_fake_op_shim(temp.path());
+        let log_path = temp.path().join("op.log");
+        let pid_path = temp.path().join("op.pid");
+        let path = prepend_path(temp.path());
+        let log_path_str = log_path.to_string_lossy().into_owned();
+        let pid_path_str = pid_path.to_string_lossy().into_owned();
+
+        let started = std::time::Instant::now();
+        let outcome = temp_env::async_with_vars(
+            [
+                ("PATH", Some(path.as_str())),
+                ("OP_TEST_LOG", Some(log_path_str.as_str())),
+                ("OP_TEST_PIDFILE", Some(pid_path_str.as_str())),
+                ("OP_TEST_HANG_READ", Some("1")),
+                ("OP_SERVICE_ACCOUNT_TOKEN", None),
+            ],
+            async {
+                let resolver = OnePasswordResolver::with_patience(super::super::cli::Patience {
+                    notice_after: std::time::Duration::from_millis(100),
+                    give_up_after: std::time::Duration::from_millis(600),
+                });
+                resolver
+                    .resolve("API_KEY", &SecretSpec::new("op://vault/service/api_key"))
+                    .await
+            },
+        )
+        .await;
+
+        let error = outcome
+            .expect_err("a silent op must fail the secret")
+            .to_string();
+        assert!(error.contains("API_KEY"), "{error}");
+        assert!(error.contains("did not answer"), "{error}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "gave up after {:?}",
+            started.elapsed()
+        );
+        // The runtime reaps the killed child in the background, so allow it a moment.
+        let pid = fs::read_to_string(&pid_path).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while process_is_running(pid.trim()) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            !process_is_running(pid.trim()),
+            "the op process {} was left running",
+            pid.trim()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_empty_value_is_accepted() {
+        let temp = tempfile::tempdir().unwrap();
+        write_fake_op_shim(temp.path());
+        let log_path = temp.path().join("op.log");
+        let path = prepend_path(temp.path());
+        let log_path_str = log_path.to_string_lossy().into_owned();
+
+        let value = temp_env::async_with_vars(
+            [
+                ("PATH", Some(path.as_str())),
+                ("OP_TEST_LOG", Some(log_path_str.as_str())),
+                ("OP_TEST_EMPTY_READ", Some("1")),
+                ("OP_SERVICE_ACCOUNT_TOKEN", None),
+            ],
+            async {
+                OnePasswordResolver::new()
+                    .resolve("EMPTY_ON_PURPOSE", &SecretSpec::new("op://vault/service/f"))
+                    .await
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(value, "");
     }
 
     #[cfg(unix)]

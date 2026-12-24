@@ -74,6 +74,12 @@ cuenv reads every 1Password secret with the `op` CLI, so `op` must be installed
 wherever cuenv runs, on laptops and CI runners alike. cuenv runs `op whoami`
 once before the first read and `op read` for each reference.
 
+If `op` has not answered after 5 seconds, cuenv prints which variable is waiting
+on 1Password, so you can unlock the app or approve the biometric prompt. After
+120 seconds cuenv stops `op` and fails with an error naming the variable. A
+reference that resolves to an empty value is accepted, and cuenv warns with the
+variable's name (never the value).
+
 For CI, `op` must be on the runner and `OP_SERVICE_ACCOUNT_TOKEN` must come
 from the CI secret store (the CLI reads it itself). The generated GitHub
 workflows add a `1password/install-cli-action` step for you when the

@@ -1566,6 +1566,7 @@ name = "cuenv-1password"
 version = "0.94.0"
 dependencies = [
  "async-trait",
+ "cuenv-events",
  "cuenv-secrets",
  "futures",
  "serde",

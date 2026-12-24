@@ -53,9 +53,10 @@ a shell, `unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_X86_64
 
 ### Tests on ARM Linux
 
-The `cuenv-arm` workflow builds the flake package on real ARM hardware; it does
-not run the test suite. To run the suite there, build the test check on an
-aarch64-linux machine:
+The `cuenv-arm` workflow builds the flake package on real ARM hardware and runs
+the whole test suite there (`arm.nextest`), so a failing test on ARM holds up a
+release like any other required workflow. To run the suite yourself, build the
+test check on an aarch64-linux machine:
 
 ```bash
 nix build .#checks.aarch64-linux.cuenv-nextest -L --accept-flake-config
