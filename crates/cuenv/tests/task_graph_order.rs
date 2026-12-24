@@ -106,6 +106,33 @@ tasks: {
 		hermetic: false
 		dependsOn: ["failingSequence"]
 	}
+	// Children that must not overlap: each takes a lock directory and fails
+	// when its sibling holds it. The group says one at a time.
+	exclusive: {
+		type: "group"
+		maxConcurrency: 1
+		one: {
+			command: "sh"
+			args: ["-c", "mkdir lock && sleep 0.5 && rmdir lock && echo one"]
+			hermetic: false
+		}
+		two: {
+			command: "sh"
+			args: ["-c", "mkdir lock && sleep 0.5 && rmdir lock && echo two"]
+			hermetic: false
+		}
+		three: {
+			command: "sh"
+			args: ["-c", "mkdir lock && sleep 0.5 && rmdir lock && echo three"]
+			hermetic: false
+		}
+	}
+	afterExclusive: {
+		command: "echo"
+		args: ["afterExclusive"]
+		hermetic: false
+		dependsOn: ["exclusive"]
+	}
 	unrelated: {
 		command: "sh"
 		args: ["-c", "echo ran > unrelated.marker"]
@@ -207,5 +234,20 @@ fn a_failed_group_child_holds_back_what_waits_for_the_group() -> TestResult {
         module.exists("unrelated.marker"),
         "work that waits for nothing that failed still runs: {text}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_groups_concurrency_limit_holds_when_a_task_depends_on_the_group() -> TestResult {
+    let module = Module::new()?;
+    for task in ["exclusive", "afterExclusive"] {
+        let output = module.run(&["task", task])?;
+        let text = text(&output);
+        assert!(
+            output.status.success(),
+            "{task}: children overlapped: {text}"
+        );
+        assert!(!module.exists("lock"), "{task}: {text}");
+    }
     Ok(())
 }

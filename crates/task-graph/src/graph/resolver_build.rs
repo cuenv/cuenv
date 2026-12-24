@@ -86,7 +86,9 @@ where
                 Some(TaskResolution::Parallel {
                     children,
                     depends_on,
+                    max_concurrency,
                 }) => {
+                    self.record_limit(&current_name, max_concurrency);
                     self.add_parallel_group(&current_name, children, depends_on);
                 }
                 None => {
@@ -145,12 +147,24 @@ where
             {
                 continue;
             }
-            if let Some(TaskResolution::Parallel { depends_on, .. }) = self.resolver.resolve(&group)
-                && !depends_on.is_empty()
+            if let Some(TaskResolution::Parallel {
+                depends_on,
+                max_concurrency,
+                ..
+            }) = self.resolver.resolve(&group)
             {
-                self.queue_unprocessed(depends_on.iter().cloned());
-                self.pending_group_deps.insert(group, depends_on);
+                self.record_limit(&group, max_concurrency);
+                if !depends_on.is_empty() {
+                    self.queue_unprocessed(depends_on.iter().cloned());
+                    self.pending_group_deps.insert(group, depends_on);
+                }
             }
+        }
+    }
+
+    fn record_limit(&mut self, group: &str, max_concurrency: Option<u32>) {
+        if let Some(limit) = max_concurrency.and_then(|limit| usize::try_from(limit).ok()) {
+            self.graph.limit_group(group, limit);
         }
     }
 
@@ -219,7 +233,7 @@ where
 
 /// The path of every group around a task, outermost first: `g`, `g.h` and
 /// `g.h[0]` for `g.h[0].k`.
-fn enclosing_paths(task_name: &str) -> Vec<String> {
+pub(super) fn enclosing_paths(task_name: &str) -> Vec<String> {
     task_name
         .char_indices()
         .filter(|&(position, character)| position > 0 && matches!(character, '.' | '['))

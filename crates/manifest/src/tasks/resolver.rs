@@ -100,6 +100,7 @@ fn node_to_resolution(name: &str, node: &TaskNode) -> TaskResolution<Task> {
                 .iter()
                 .map(|dependency| dependency.task_name().to_string())
                 .collect(),
+            max_concurrency: group.max_concurrency,
         },
     }
 }
@@ -331,7 +332,9 @@ mod tests {
             TaskResolution::Parallel {
                 children,
                 depends_on,
+                max_concurrency,
             } => {
+                assert_eq!(max_concurrency, None);
                 assert_eq!(children.len(), 2);
                 assert!(children.contains(&"build.frontend".to_string()));
                 assert!(children.contains(&"build.backend".to_string()));

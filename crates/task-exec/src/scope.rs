@@ -923,6 +923,7 @@ fn next_names(node: &TaskNode, name: &str) -> Vec<String> {
         TaskResolution::Parallel {
             mut children,
             depends_on,
+            ..
         } => {
             children.extend(depends_on);
             children

@@ -52,6 +52,8 @@ pub struct TaskGraph<T: TaskNodeData> {
     pub(super) name_to_node: HashMap<String, NodeIndex>,
     /// Map from group prefix to child task names (for dependency expansion).
     pub(super) group_children: HashMap<String, Vec<String>>,
+    /// Groups that limit how many of their tasks run at once, with the limit.
+    pub(super) group_limits: HashMap<String, usize>,
 }
 
 impl<T: TaskNodeData> TaskGraph<T> {
@@ -62,6 +64,7 @@ impl<T: TaskNodeData> TaskGraph<T> {
             graph: DiGraph::new(),
             name_to_node: HashMap::new(),
             group_children: HashMap::new(),
+            group_limits: HashMap::new(),
         }
     }
 
@@ -164,6 +167,27 @@ impl<T: TaskNodeData> TaskGraph<T> {
         } else {
             // Not found - will be caught as missing dependency later
             vec![dep_name.to_string()]
+        }
+    }
+
+    /// The groups around a task that limit how many of their tasks run at
+    /// once, outermost first, each with its limit.
+    #[must_use]
+    pub fn group_limits_of(&self, task_name: &str) -> Vec<(String, usize)> {
+        super::resolver_build::enclosing_paths(task_name)
+            .into_iter()
+            .filter_map(|group| {
+                let limit = *self.group_limits.get(&group)?;
+                Some((group, limit))
+            })
+            .collect()
+    }
+
+    /// Limit how many tasks of `group`, at any depth, may run at once.
+    /// A limit of zero is no limit.
+    pub fn limit_group(&mut self, group: &str, limit: usize) {
+        if limit > 0 {
+            self.group_limits.insert(group.to_string(), limit);
         }
     }
 

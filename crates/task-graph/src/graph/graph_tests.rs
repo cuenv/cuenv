@@ -373,6 +373,7 @@ impl TaskResolver<TestTask> for TestResolver {
         // Check if it's a parallel group
         if let Some((children, depends_on)) = self.parallel_groups.get(name) {
             return Some(TaskResolution::Parallel {
+                max_concurrency: None,
                 children: children.clone(),
                 depends_on: depends_on.clone(),
             });

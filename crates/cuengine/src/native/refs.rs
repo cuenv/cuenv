@@ -531,10 +531,10 @@ impl<'a> FileReferences<'a> {
                     self.ident_path(id, depth)
                 }
             }
-            Expr::Selector { base, .. } => {
+            Expr::Selector { base, .. } | Expr::Index { base, .. } => {
                 if matches!(
                     self.arena.expr(*base),
-                    Expr::Ident(_) | Expr::Selector { .. }
+                    Expr::Ident(_) | Expr::Selector { .. } | Expr::Index { .. }
                 ) {
                     self.selector_path(id, depth)
                 } else {
@@ -566,6 +566,16 @@ impl<'a> FileReferences<'a> {
                     }
                     current = Some(*base);
                 }
+                // `_t["name"]` names the same field as `_t."name"`. An index
+                // that is not a plain string names nothing that is known, and
+                // must not be read as the path below it.
+                Expr::Index { base, index, .. } => {
+                    let Expr::String(literal) = self.arena.expr(*index) else {
+                        return String::new();
+                    };
+                    parts.push(self.arena.str(literal.value).to_owned());
+                    current = Some(*base);
+                }
                 _ => current = None,
             }
         }
@@ -589,7 +599,7 @@ impl<'a> FileReferences<'a> {
                                 );
                             }
                         }
-                        Expr::Selector { .. } => {
+                        Expr::Selector { .. } | Expr::Index { .. } => {
                             let reference = self.selector_path(element, MAX_ALIAS_DEPTH);
                             if !reference.is_empty() && !names_definition(&reference) {
                                 references
@@ -654,8 +664,22 @@ impl<'a> FileReferences<'a> {
                 }
             }
             Expr::Index { base, index, .. } => {
-                self.found(*base, path, references);
-                self.found(*index, path, references);
+                let reference = self.selector_path(id, MAX_ALIAS_DEPTH);
+                if !reference.is_empty() && !names_definition(&reference) {
+                    references.found.insert(references.key(path), reference);
+                }
+                // A reference below a computed base or index is still read;
+                // a bare name in the base is the path before the index, not
+                // what the expression names.
+                if !matches!(
+                    self.arena.expr(*base),
+                    Expr::Ident(_) | Expr::Selector { .. } | Expr::Index { .. }
+                ) {
+                    self.found(*base, path, references);
+                }
+                if !matches!(self.arena.expr(*index), Expr::String(_)) {
+                    self.found(*index, path, references);
+                }
             }
             Expr::Slice {
                 base, low, high, ..
