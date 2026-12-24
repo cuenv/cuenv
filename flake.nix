@@ -445,6 +445,11 @@
             ++ [ pkgs.fish pkgs.zsh pkgs.powershell ]
             ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.util-linux ];
           CUENV_TEST_PWSH = "${pkgs.powershell}/bin/pwsh";
+          # The conformance tests that compare rscue with stock CUE on this
+          # checkout's fixtures and examples must run: a missing `cue` fails
+          # them instead of skipping them.
+          CUENV_CONFORMANCE_REQUIRED = "1";
+          CUE_BIN = "${cue-cli}/bin/cue";
           # Hook supervisor tests must exercise the CLI instead of passing when
           # an independently built binary is unavailable. They take the one
           # this check builds for the CLI's own integration tests: depending
@@ -452,6 +457,8 @@
           # whole workspace in front of every test run.
           preCheck = ''
             export CUENV_EXECUTABLE="$PWD/''${CARGO_TARGET_DIR:-target}/ci/cuenv"
+            # The sandbox's home cannot be written, and stock CUE keeps a cache there.
+            export CUE_CACHE_DIR="$TMPDIR/cue-cache"
           '';
           # HTTP client construction loads native roots, including in mock tests.
           SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";

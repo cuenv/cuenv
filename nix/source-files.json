@@ -23,7 +23,8 @@
     ".agents/skills",
     "contrib",
     "crates",
-    "examples"
+    "examples",
+    "tests/schema-compat"
   ],
   "fmtFiles": [
     "treefmt.toml",

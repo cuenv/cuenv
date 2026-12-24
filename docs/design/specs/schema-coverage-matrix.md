@@ -111,7 +111,7 @@ is reported present without which formatter runs on what or which generators
 Evaluation note: from this change cuenv evaluates CUE with rscue (`crates/rscue`)
 in process; the Go bridge, its CUE fork pin and the Go toolchain are gone from
 the build. Go `cue` stays a test oracle: plain `cue export` and `cue eval` must
-accept every example and fixture (`ci.schema-compat`). History: cuenv 0.57.3 pins the CUE fork at
+accept every example and fixture (`ci.schema-compat`). The `cuenv-nextest` flake check also runs `crates/rscue/conformance/tests/repository.rs` with `CUENV_CONFORMANCE_REQUIRED` set: rscue and stock CUE must export the same value for every accept and stable fixture and every example without generated files, and both must reject every reject fixture; a missing `cue`, a fixture directory that shrinks below its minimum, or a case the oracle itself fails is an error. Adopter configurations (Rawkode Academy, Intar) are not part of that check; the older sweeps in `milestone_a.rs` and `milestone_b.rs` still read them from an external tree and skip without it. History: cuenv 0.57.3 pins the CUE fork at
 `5a1f958250d657f19d94121d0070ddd1faca6805`, based on CUE 0.16.1,
 and builds the bridge with Go 1.26. The fork shares typed references whose
 target was declared with a definition of the type when the type's other
