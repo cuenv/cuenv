@@ -51,6 +51,21 @@ cross compiler, and macOS uses Apple's linker, which Wild does not support. To f
 a shell, `unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`
 (use the `AARCH64` names on ARM).
 
+### Tests on ARM Linux
+
+The `cuenv-arm` workflow builds the flake package on real ARM hardware; it does
+not run the test suite. To run the suite there, build the test check on an
+aarch64-linux machine:
+
+```bash
+nix build .#checks.aarch64-linux.cuenv-nextest -L --accept-flake-config
+```
+
+Measured on the `namespace-profile-cuenv-linux-arm64` runner with a cold
+dependency cache, the check took 14 minutes: 6201 tests across 189 binaries
+passed in 70 seconds, and the rest was compiling. With a warm cache it costs
+about as much as the package build the `arm` pipeline already runs.
+
 ### Manual Setup
 
 If not using Nix:
