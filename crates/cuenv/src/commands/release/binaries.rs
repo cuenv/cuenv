@@ -121,14 +121,15 @@ pub async fn execute_release_binaries(opts: ReleaseBinariesOptions) -> cuenv_cor
     let release_targets = release_binary_targets(targets.as_deref(), &release_config.targets)?;
     let mut config = OrchestratorConfig::new(&binary_name, &release_version)
         .with_targets(release_targets)
-        .with_output_dir("target/release-artifacts")
+        .with_project_root(root)
+        .with_output_dir(root.join("target/release-artifacts"))
         .with_dry_run(dry_run);
     if let Some((owner, repo)) = release_repo(root, &release_config) {
         config = config.with_download_url(format!(
             "https://github.com/{owner}/{repo}/releases/download"
         ));
     }
-    if let Some(dir) = prebuilt_dir(dist, &release_config) {
+    if let Some(dir) = prebuilt_dir(root, dist, &release_config) {
         config = config.with_prebuilt_dir(dir);
     }
     let phase = release_binary_phase(phase);
@@ -163,15 +164,17 @@ fn succeeded(report: &ReleaseReport, output: String) -> cuenv_core::Result<Strin
     }
 }
 
-/// Where the bare binaries to publish are: `--dist`, else `dist` when the
-/// GitHub backend uploads bare binaries, else nowhere (archives are packaged).
-fn prebuilt_dir(dist: Option<String>, release: &ReleaseConfig) -> Option<String> {
+/// Where the bare binaries to publish are: `--dist` as given (relative to the
+/// working directory, like any path typed at a shell), else `dist` under the
+/// project when the GitHub backend uploads bare binaries, else nowhere
+/// (archives are packaged).
+fn prebuilt_dir(root: &Path, dist: Option<String>, release: &ReleaseConfig) -> Option<String> {
     let binary_assets = release
         .backends
         .as_ref()
         .and_then(|backends| backends.github.as_ref())
         .is_some_and(|github| github.assets == cuenv_release::GitHubAssets::Binary);
-    dist.or_else(|| binary_assets.then(|| "dist".to_string()))
+    dist.or_else(|| binary_assets.then(|| root.join("dist").to_string_lossy().into_owned()))
 }
 
 pub(super) fn release_binary_version(
