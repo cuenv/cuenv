@@ -421,6 +421,10 @@ schema.#Project & {
 
 			release: {
 				environment: "production"
+				// A second run never cancels a release that is part-way through
+				// publishing: an upload cut off by the next run leaves a release
+				// with some assets, and the retry has to reconcile them.
+				concurrency: cancelInProgress: false
 				when: {
 					release: ["published"]
 					manual: tag_name: {
@@ -481,13 +485,22 @@ schema.#Project & {
 				hermetic: false
 				// The provider types of infrastructure/cuenv-dev are generated and
 				// gitignored, so a fresh checkout restores them from cuenv.lock first.
+				//
+				// The pipeline's bootstrap runs a writing `cuenv sync ci` before this
+				// task, so `cuenv sync --check` alone only sees what the bootstrap
+				// just regenerated. The diff against the commit is what fails when a
+				// committed generated file is stale.
 				script: """
 					#!/usr/bin/env bash
 					set -euo pipefail
 					cuenv sync infrastructure
 					cuenv sync --check
+					if ! git diff --exit-code --stat; then
+						echo "generated files differ from the commit: run 'cuenv sync' and commit the result" >&2
+						exit 1
+					fi
 					"""
-				inputs: ["env.cue", "schema/**", "contrib/**", "cuenv.lock"]
+				inputs: ["env.cue", "schema/**", "contrib/**", "cuenv.lock", ".github/**"]
 			}
 
 			// Rehearses a release on every pull request: reads the commits of this
@@ -566,12 +579,20 @@ schema.#Project & {
 				args:    ["scripts/check-schema-compat.sh"]
 				inputs: [
 					"scripts/check-schema-compat.sh",
+					"*.cue",
 					"cue.mod/**",
 					"schema/**",
 					"contrib/**",
 					"examples/**",
+					"infrastructure/**",
 					"docs/src/showcase/**",
 					"tests/schema-compat/**",
+					// The script runs `cuenv sync scripts` and compares against the
+					// published module, so a change to the evaluator or the release
+					// backend that selects its files must not hit a stale cache.
+					"Cargo.toml",
+					"Cargo.lock",
+					"crates/**",
 				]
 			}
 		}

@@ -108,10 +108,15 @@ pub fn module_dependency_version(
                 module_file.display()
             ))
         })?;
+    // The major an unqualified import selects, as the loader resolves it: the
+    // only one declared, or the one marked `default`. Two majors with no
+    // default are ambiguous; evaluating the module reports that, so no single
+    // version is named here.
     let version = parsed
-        .deps
-        .iter()
-        .find(|(path, _)| path.split("@v").next() == Some(dependency_path))
-        .and_then(|(_, dependency)| dependency.v.clone());
+        .resolve_dep(dependency_path, None)
+        .ok()
+        .flatten()
+        .map(|resolved| resolved.version)
+        .filter(|version| !version.is_empty());
     Ok(ModuleDependencyVersion { version })
 }

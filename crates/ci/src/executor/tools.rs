@@ -37,6 +37,7 @@ fn create_tool_registry(withheld_env: &BTreeSet<String>) -> ToolRegistry {
     registry
         .register(cuenv_tools_rustup::RustupToolProvider::new().with_withheld_env(withheld_env));
     registry.register(cuenv_tools_url::UrlToolProvider::new());
+    registry.register(cuenv_tools_oci::OciToolProvider::new());
 
     registry
 }
@@ -142,16 +143,12 @@ pub(super) async fn ensure_tools_downloaded(
         };
 
         let Some(source) = locked.to_tool_source() else {
-            tracing::debug!(
-                "Unknown provider '{}' for tool '{}' - skipping",
-                locked.provider,
-                name
-            );
+            errors.push(format!("{name}: unknown provider '{}'", locked.provider));
             continue;
         };
 
         let Some(provider) = registry.find_for_source(&source) else {
-            tracing::debug!("No provider found for tool '{}' - skipping", name);
+            errors.push(format!("{name}: no provider can fetch its locked source"));
             continue;
         };
 
@@ -186,4 +183,17 @@ pub(super) async fn ensure_tools_downloaded(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ci_registers_every_provider_the_lock_can_name() {
+        let registry = create_tool_registry(&BTreeSet::new());
+        for provider in ["nix", "github", "rustup", "url", "oci"] {
+            assert!(registry.get(provider).is_some(), "{provider}");
+        }
+    }
 }

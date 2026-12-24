@@ -2,7 +2,7 @@
 
 use super::{OrchestratorConfig, ReleaseOrchestrator};
 use crate::artifact::Target;
-use crate::portable::tests::elf;
+use crate::portable::tests::{binary_for, elf};
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -29,9 +29,13 @@ fn place(dir: &Path, target: Target, bytes: &[u8]) {
 #[test]
 fn each_prebuilt_binary_is_published_as_binary_dash_target() {
     let dist = TempDir::new().expect("tempdir");
-    let binary = elf(None, &[], None);
+    let binary = binary_for(Target::LinuxX64);
     place(dist.path(), Target::LinuxX64, &binary);
-    place(dist.path(), Target::DarwinArm64, &binary);
+    place(
+        dist.path(),
+        Target::DarwinArm64,
+        &binary_for(Target::DarwinArm64),
+    );
 
     let artifacts = orchestrator(dist.path())
         .load_existing_artifacts()
@@ -49,7 +53,7 @@ fn each_prebuilt_binary_is_published_as_binary_dash_target() {
 #[test]
 fn each_prebuilt_binary_gets_a_checksum_file_sha256sum_can_check() {
     let dist = TempDir::new().expect("tempdir");
-    let binary = elf(None, &[], None);
+    let binary = binary_for(Target::LinuxArm64);
     place(dist.path(), Target::LinuxArm64, &binary);
 
     let artifacts = orchestrator(dist.path())
@@ -110,6 +114,23 @@ fn a_binary_that_only_runs_where_it_was_built_is_never_published() {
     assert!(error.to_string().contains("not portable"), "{error}");
 }
 
+#[test]
+fn a_binary_filed_under_another_platform_is_never_published() {
+    let dist = TempDir::new().expect("tempdir");
+    // One Linux x86-64 executable copied into every platform's directory.
+    let linux = binary_for(Target::LinuxX64);
+    for target in ALL {
+        place(dist.path(), target, &linux);
+    }
+
+    let error = orchestrator(dist.path())
+        .load_existing_artifacts()
+        .expect_err("a binary under the wrong platform must be refused");
+
+    let text = error.to_string();
+    assert!(text.contains("linux-arm64 binary"), "{error}");
+}
+
 proptest! {
     /// Whichever targets have a binary, exactly those are published, in the
     /// configured order, each named for its target and checksummed from its
@@ -123,7 +144,7 @@ proptest! {
         let mut expected = Vec::new();
         for (target, here) in ALL.iter().zip(&present) {
             if *here {
-                let mut binary = elf(None, &[], None);
+                let mut binary = binary_for(*target);
                 binary.extend_from_slice(&salt);
                 binary.extend_from_slice(target.short_id().as_bytes());
                 place(dist.path(), *target, &binary);

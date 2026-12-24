@@ -125,8 +125,9 @@ fn create_git_test_env_with_schema_dependency(
         format!(
             r#"module: "test.example/sync"
 language: version: "v0.18.0"
-deps: "github.com/cuenv/cuenv@v0": v: "v{version}"
-"#
+deps: "github.com/cuenv/cuenv@v{major}": v: "v{version}"
+"#,
+            major = version.split('.').next().unwrap_or("0"),
         ),
     )?;
 
@@ -514,15 +515,24 @@ fn test_sync_command_dry_run_reports_provider_status() -> TestResult {
 
 #[test]
 fn test_cue_command_warns_when_schema_dependency_differs_from_cli() -> TestResult {
-    let (_temp_dir, test_path, _module_file) =
-        create_git_test_env_with_schema_dependency("0.999.0")?;
+    // A schema one major above whatever this CLI is, so the test means the
+    // same at 0.x, at 1.0.0 and after.
+    let cli_major: u64 = env!("CARGO_PKG_VERSION")
+        .split('.')
+        .next()
+        .and_then(|major| major.parse().ok())
+        .ok_or("the CLI version has a major")?;
+    let newer = format!("{}.0.0", cli_major + 1);
+    let (_temp_dir, test_path, _module_file) = create_git_test_env_with_schema_dependency(&newer)?;
     let output = run_cuenv_command(&["env", "print", "--path", &test_path, "--package", "cuenv"])?;
 
     assert_success(&output, "command should warn but continue");
     let combined = output.combined();
-    assert!(combined.contains("this module's cuenv schema dependency is v0.999.0"));
+    assert!(combined.contains(&format!(
+        "this module's cuenv schema dependency is v{newer}"
+    )));
     assert!(combined.contains("which is older"));
-    assert!(combined.contains("Upgrade cuenv to 0.999.0 or newer"));
+    assert!(combined.contains(&format!("Upgrade cuenv to {newer} or newer")));
     Ok(())
 }
 

@@ -1734,7 +1734,7 @@ cuenv release binaries [OPTIONS]
 - `--build-only`: Build only, don't publish.
 - `--package-only`: Package only, don't publish (assumes binaries exist).
 - `--publish-only`: Publish only (requires existing artifacts).
-- `--target <LIST>`: Target platform(s) to build (comma-separated).
+- `--target <LIST>`: Target platform(s) (comma-separated): `linux-x64`, `linux-arm64`, `darwin-arm64`, or the matching Rust triple (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`).
 - `--version <VER>`: Version to release. Default: read from `Cargo.toml`.
 - `--dist <DIR>`: Directory of prebuilt binaries, laid out as `<DIR>/<target>/<binary>`, to publish as they are. Default: `dist` when `release.backends.github.assets` is `"binary"`.
 
@@ -1764,7 +1764,9 @@ The headers are read, not searched for bytes, so a binary that carries the text
 `/nix/store` as a string constant still passes when it links only to system
 libraries. `cuenv release binaries` runs the same check on each binary before it
 packages it, and `cuenv release homebrew` runs it on each downloaded asset before
-it writes the formula.
+it writes the formula. Both also refuse a binary whose headers do not match the
+platform it is filed under: an x86-64 Linux executable in the `darwin-arm64`
+directory, or an arm64 Mach-O one under `linux-x64`, is an error, not a release asset.
 
 **Example:**
 

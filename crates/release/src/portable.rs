@@ -10,6 +10,7 @@
 //! `/nix/store` as a string constant (a Go toolchain's baked-in `GOROOT`, a
 //! program that looks for Nix paths) and still link only to system libraries.
 
+use crate::artifact::Target;
 use goblin::elf::Elf;
 use goblin::mach::{Mach, MachO, SingleArch};
 use std::fmt;
@@ -94,6 +95,95 @@ pub fn ensure_portable(bytes: &[u8], label: &str) -> crate::error::Result<()> {
             None,
         )),
     }
+}
+
+/// What a `target` needs, in words, for the refusal.
+const fn wanted(target: Target) -> &'static str {
+    match target {
+        Target::LinuxX64 => "an x86-64 Linux ELF executable",
+        Target::LinuxArm64 => "an arm64 Linux ELF executable",
+        Target::DarwinArm64 => "an arm64 macOS Mach-O executable",
+    }
+}
+
+fn is_arm64_macho_executable(macho: &MachO<'_>) -> bool {
+    const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+    const MH_EXECUTE: u32 = 2;
+    macho.header.cputype == CPU_TYPE_ARM64 && macho.header.filetype == MH_EXECUTE
+}
+
+/// Reads the ELF headers: the CPU and that the file is an executable.
+fn elf_is_built_for(bytes: &[u8], target: Target) -> Result<(), String> {
+    const EM_X86_64: u16 = 62;
+    const EM_AARCH64: u16 = 183;
+    const ET_EXEC: u16 = 2;
+    const ET_DYN: u16 = 3;
+
+    let elf =
+        Elf::parse(bytes).map_err(|e| format!("cannot read the binary's ELF headers: {e}"))?;
+    let machine = elf.header.e_machine;
+    let expected = match target {
+        Target::LinuxX64 => EM_X86_64,
+        Target::LinuxArm64 => EM_AARCH64,
+        Target::DarwinArm64 => {
+            return Err(format!(
+                "it is an ELF binary, but {} needs {}",
+                target.short_id(),
+                wanted(target)
+            ));
+        }
+    };
+    if machine != expected {
+        return Err(format!(
+            "it is an ELF binary for machine {machine}, but {} needs {}",
+            target.short_id(),
+            wanted(target)
+        ));
+    }
+    if !matches!(elf.header.e_type, ET_EXEC | ET_DYN) {
+        return Err("it is an ELF file that is not an executable".to_string());
+    }
+    Ok(())
+}
+
+/// The CPU and executable format a `target` needs, as the headers state them.
+fn target_is_built_for(bytes: &[u8], target: Target) -> Result<(), String> {
+    if bytes.starts_with(b"\x7fELF") {
+        return elf_is_built_for(bytes, target);
+    }
+    let found = match Mach::parse(bytes).map_err(|_| "not an ELF or Mach-O executable".to_string())?
+    {
+        Mach::Binary(macho) => is_arm64_macho_executable(&macho),
+        Mach::Fat(fat) => (0..fat.narches).any(|index| {
+            matches!(fat.get(index), Ok(SingleArch::MachO(macho)) if is_arm64_macho_executable(&macho))
+        }),
+    };
+    if found && target == Target::DarwinArm64 {
+        Ok(())
+    } else {
+        Err(format!(
+            "it is a Mach-O binary, but {} needs {}",
+            target.short_id(),
+            wanted(target)
+        ))
+    }
+}
+
+/// Refuses a binary that cannot be what its release asset says it is: a Linux
+/// binary under a macOS name, or the wrong CPU, would publish under a platform
+/// it does not run on.
+///
+/// # Errors
+///
+/// Returns an artifact error naming `label` and the platform it was filed
+/// under when the headers say another.
+pub fn ensure_built_for(bytes: &[u8], target: Target, label: &str) -> crate::error::Result<()> {
+    target_is_built_for(bytes, target).map_err(|reason| {
+        crate::error::Error::artifact(
+            format!("{label} is not a {} binary: {reason}", target.short_id()),
+            None,
+        )
+    })
 }
 
 fn elf_violations(elf: &Elf<'_>) -> Vec<Violation> {
@@ -245,8 +335,21 @@ pub(crate) mod tests {
         out
     }
 
+    /// A portable executable for `target`: the right CPU and format.
+    pub fn binary_for(target: Target) -> Vec<u8> {
+        match target {
+            Target::LinuxX64 => elf(None, &[], None),
+            Target::LinuxArm64 => {
+                let mut bytes = elf(None, &[], None);
+                bytes[18..20].copy_from_slice(&183_u16.to_le_bytes()); // EM_AARCH64
+                bytes
+            }
+            Target::DarwinArm64 => macho(&["/usr/lib/libSystem.B.dylib"], &[]),
+        }
+    }
+
     /// A minimal 64-bit arm64 Mach-O executable with the given dylibs and rpaths.
-    fn macho(dylibs: &[&str], rpaths: &[&str]) -> Vec<u8> {
+    pub fn macho(dylibs: &[&str], rpaths: &[&str]) -> Vec<u8> {
         fn command(kind: u32, fixed: &[u8], text: &str) -> Vec<u8> {
             let size = (8 + fixed.len() + text.len() + 1).next_multiple_of(8);
             let mut bytes = Vec::new();
@@ -371,6 +474,36 @@ pub(crate) mod tests {
         assert!(error.contains("cuenv-linux-x64 is not portable"), "{error}");
         assert!(error.contains("/nix/store/abc-glibc/lib/ld.so"), "{error}");
         assert!(ensure_portable(&elf(None, &[], None), "ok").is_ok());
+    }
+
+    #[test]
+    fn a_binary_is_accepted_only_for_the_platform_it_was_built_for() {
+        let all = [Target::LinuxX64, Target::LinuxArm64, Target::DarwinArm64];
+        for built_for in all {
+            let binary = binary_for(built_for);
+            for under in all {
+                let verdict = ensure_built_for(&binary, under, "cuenv");
+                assert_eq!(
+                    verdict.is_ok(),
+                    built_for == under,
+                    "{} filed under {}: {verdict:?}",
+                    built_for.short_id(),
+                    under.short_id()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_refusal_names_the_platform_the_binary_was_filed_under() {
+        let error = ensure_built_for(&binary_for(Target::LinuxX64), Target::DarwinArm64, "dist/x")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("dist/x is not a darwin-arm64 binary"),
+            "{error}"
+        );
+        assert!(error.contains("arm64 macOS Mach-O"), "{error}");
     }
 
     #[test]

@@ -14,7 +14,7 @@ on:
         type: string
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   build-cuenv:
     permissions:
@@ -27,6 +27,7 @@ jobs:
       uses: actions/checkout@v7
       with:
         fetch-depth: 2
+        ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag_name) || github.ref }}
     - name: Setup Namespace Nix Cache
       if: runner.os == 'Linux'
       uses: namespacelabs/nscloud-cache-action@v1
@@ -63,6 +64,7 @@ jobs:
       uses: actions/checkout@v7
       with:
         fetch-depth: 2
+        ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag_name) || github.ref }}
     - name: Setup Namespace Nix Cache
       if: runner.os == 'Linux'
       uses: namespacelabs/nscloud-cache-action@v1
@@ -90,8 +92,8 @@ jobs:
         CUENV_ARCH: darwin-arm64
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITHUB_ACTOR: ${{ github.actor }}
-        GITHUB_REF_TYPE: ${{ github.ref_type }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
+        GITHUB_REF_TYPE: ${{ github.event_name == 'workflow_dispatch' && 'tag' || github.ref_type }}
+        GITHUB_REF_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
     - name: Upload artifacts
       uses: actions/upload-artifact@v7
       with:
@@ -111,6 +113,7 @@ jobs:
       uses: actions/checkout@v7
       with:
         fetch-depth: 2
+        ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag_name) || github.ref }}
     - name: Setup Namespace Nix Cache
       if: runner.os == 'Linux'
       uses: namespacelabs/nscloud-cache-action@v1
@@ -138,8 +141,8 @@ jobs:
         CUENV_ARCH: linux-arm64
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITHUB_ACTOR: ${{ github.actor }}
-        GITHUB_REF_TYPE: ${{ github.ref_type }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
+        GITHUB_REF_TYPE: ${{ github.event_name == 'workflow_dispatch' && 'tag' || github.ref_type }}
+        GITHUB_REF_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
     - name: Upload artifacts
       uses: actions/upload-artifact@v7
       with:
@@ -159,6 +162,7 @@ jobs:
       uses: actions/checkout@v7
       with:
         fetch-depth: 2
+        ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag_name) || github.ref }}
     - name: Setup Namespace Nix Cache
       if: runner.os == 'Linux'
       uses: namespacelabs/nscloud-cache-action@v1
@@ -186,8 +190,8 @@ jobs:
         CUENV_ARCH: linux-x64
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITHUB_ACTOR: ${{ github.actor }}
-        GITHUB_REF_TYPE: ${{ github.ref_type }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
+        GITHUB_REF_TYPE: ${{ github.event_name == 'workflow_dispatch' && 'tag' || github.ref_type }}
+        GITHUB_REF_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
     - name: Upload artifacts
       uses: actions/upload-artifact@v7
       with:
@@ -211,6 +215,7 @@ jobs:
       uses: actions/checkout@v7
       with:
         fetch-depth: 0
+        ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag_name) || github.ref }}
     - name: Setup Namespace Nix Cache
       if: runner.os == 'Linux'
       uses: namespacelabs/nscloud-cache-action@v1
@@ -270,8 +275,8 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITHUB_ACTOR: ${{ github.actor }}
-        GITHUB_REF_TYPE: ${{ github.ref_type }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
+        GITHUB_REF_TYPE: ${{ github.event_name == 'workflow_dispatch' && 'tag' || github.ref_type }}
+        GITHUB_REF_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
         OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
   publish-github:
     permissions:
@@ -291,6 +296,7 @@ jobs:
       uses: actions/checkout@v7
       with:
         fetch-depth: 0
+        ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag_name) || github.ref }}
     - name: Setup Namespace Nix Cache
       if: runner.os == 'Linux'
       uses: namespacelabs/nscloud-cache-action@v1
@@ -350,8 +356,8 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITHUB_ACTOR: ${{ github.actor }}
-        GITHUB_REF_TYPE: ${{ github.ref_type }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
+        GITHUB_REF_TYPE: ${{ github.event_name == 'workflow_dispatch' && 'tag' || github.ref_type }}
+        GITHUB_REF_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
         PATHS: dist/**/*
         TAG: ${{ github.ref_name }}
         OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
@@ -369,6 +375,7 @@ jobs:
       uses: actions/checkout@v7
       with:
         fetch-depth: 2
+        ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag_name) || github.ref }}
     - name: Setup Namespace Nix Cache
       if: runner.os == 'Linux'
       uses: namespacelabs/nscloud-cache-action@v1
@@ -416,8 +423,8 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITHUB_ACTOR: ${{ github.actor }}
-        GITHUB_REF_TYPE: ${{ github.ref_type }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
+        GITHUB_REF_TYPE: ${{ github.event_name == 'workflow_dispatch' && 'tag' || github.ref_type }}
+        GITHUB_REF_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
         TAG: cuenv:passthrough:GITHUB_REF_NAME
         OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
   publish-homebrew:
@@ -434,6 +441,7 @@ jobs:
       uses: actions/checkout@v7
       with:
         fetch-depth: 2
+        ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag_name) || github.ref }}
     - name: Setup Namespace Nix Cache
       if: runner.os == 'Linux'
       uses: namespacelabs/nscloud-cache-action@v1
@@ -478,8 +486,8 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITHUB_ACTOR: ${{ github.actor }}
-        GITHUB_REF_TYPE: ${{ github.ref_type }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
+        GITHUB_REF_TYPE: ${{ github.event_name == 'workflow_dispatch' && 'tag' || github.ref_type }}
+        GITHUB_REF_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
         OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
   vscode-publish:
     permissions:
@@ -495,6 +503,7 @@ jobs:
       uses: actions/checkout@v7
       with:
         fetch-depth: 2
+        ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag_name) || github.ref }}
     - name: Setup Namespace Nix Cache
       if: runner.os == 'Linux'
       uses: namespacelabs/nscloud-cache-action@v1
@@ -544,8 +553,8 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITHUB_ACTOR: ${{ github.actor }}
-        GITHUB_REF_TYPE: ${{ github.ref_type }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
+        GITHUB_REF_TYPE: ${{ github.event_name == 'workflow_dispatch' && 'tag' || github.ref_type }}
+        GITHUB_REF_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
         OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
   docs-deploy:
     permissions:
@@ -561,6 +570,7 @@ jobs:
       uses: actions/checkout@v7
       with:
         fetch-depth: 2
+        ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag_name) || github.ref }}
     - name: Setup Namespace Nix Cache
       if: runner.os == 'Linux'
       uses: namespacelabs/nscloud-cache-action@v1
@@ -610,8 +620,8 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITHUB_ACTOR: ${{ github.actor }}
-        GITHUB_REF_TYPE: ${{ github.ref_type }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
+        GITHUB_REF_TYPE: ${{ github.event_name == 'workflow_dispatch' && 'tag' || github.ref_type }}
+        GITHUB_REF_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
         CLOUDFLARE_ACCOUNT_ID: 0aeb879de8e3cdde5fb3d413025222ce
         OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
   docs-build:
@@ -627,6 +637,7 @@ jobs:
       uses: actions/checkout@v7
       with:
         fetch-depth: 2
+        ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag_name) || github.ref }}
     - name: Setup Namespace Nix Cache
       if: runner.os == 'Linux'
       uses: namespacelabs/nscloud-cache-action@v1
@@ -671,8 +682,8 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITHUB_ACTOR: ${{ github.actor }}
-        GITHUB_REF_TYPE: ${{ github.ref_type }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
+        GITHUB_REF_TYPE: ${{ github.event_name == 'workflow_dispatch' && 'tag' || github.ref_type }}
+        GITHUB_REF_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
         OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
     - name: Upload artifacts
       uses: actions/upload-artifact@v7
@@ -694,6 +705,7 @@ jobs:
       uses: actions/checkout@v7
       with:
         fetch-depth: 2
+        ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag_name) || github.ref }}
     - name: Setup Namespace Nix Cache
       if: runner.os == 'Linux'
       uses: namespacelabs/nscloud-cache-action@v1
@@ -738,8 +750,8 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITHUB_ACTOR: ${{ github.actor }}
-        GITHUB_REF_TYPE: ${{ github.ref_type }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
+        GITHUB_REF_TYPE: ${{ github.event_name == 'workflow_dispatch' && 'tag' || github.ref_type }}
+        GITHUB_REF_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
         OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
     - name: Upload artifacts
       uses: actions/upload-artifact@v7
