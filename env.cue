@@ -362,8 +362,9 @@ schema.#Project & {
 				]
 			}
 
-			// Builds and smoke-tests the flake package on real ARM hardware after
-			// merge, and publishes it for flake users. It doesn't hold up releases.
+			// Builds and smoke-tests the flake package and runs the workspace tests
+			// on real ARM hardware after merge. It is a required workflow of
+			// `release check`, so a failing test on ARM holds up a release.
 			arm: {
 				mode: "expanded"
 				when: {
@@ -371,7 +372,7 @@ schema.#Project & {
 					manual: true
 				}
 				provider: github: runner: "namespace-profile-cuenv-linux-arm64"
-				tasks: [_t.arm.cuenv]
+				tasks: [_t.arm.cuenv, _t.arm.nextest]
 			}
 
 			// Runs the release binary builds and publishes nothing:
@@ -664,6 +665,12 @@ schema.#Project & {
 			cuenv: #nixBuild & {
 				_system: "aarch64-linux"
 				_checks: ["cuenv"]
+			}
+
+			// The workspace tests, on the platform that ships.
+			nextest: #nixBuild & {
+				_system: "aarch64-linux"
+				_checks: ["cuenv-nextest"]
 			}
 		}
 
