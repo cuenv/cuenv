@@ -1276,14 +1276,14 @@ async fn migration_refuses_an_incomplete_target_inventory_before_writes() {
 /// matching `method` and `key` is held at the server; then let it go. This is
 /// how a Ctrl-C lands in the middle of a command's writes.
 async fn interrupted_at(
-    server: &FakeS3,
+    request: (&FakeS3, &str, &str),
     harness: &Harness,
-    request: (&str, &str),
     action: InfrastructureAction,
 ) -> Result<(), crate::cli::CliError> {
     use std::time::Duration;
 
-    let mut held = server.pause_next(request.0, request.1, BarrierPosition::BeforeApply);
+    let (server, method, key) = request;
+    let mut held = server.pause_next(method, key, BarrierPosition::BeforeApply);
     let signal = async {
         held.reached(Duration::from_secs(10)).await.unwrap();
         harness.signals.send(()).unwrap();
@@ -1326,9 +1326,8 @@ async fn a_restore_interrupted_midway_still_finishes_and_releases_its_lock() {
     let first = two_versions(&harness).await;
 
     let error = interrupted_at(
-        &server,
+        (&server, "PUT", "state.json"),
         &harness,
-        ("PUT", "state.json"),
         InfrastructureAction::State(StateAction::Restore {
             serial: Some(first),
             confirmation: ConfirmationPolicy::AssumeYes,
@@ -1381,9 +1380,8 @@ async fn a_rename_interrupted_midway_still_moves_all_of_the_state() {
     .await;
 
     let error = interrupted_at(
-        &server,
+        (&server, "PUT", "state.json"),
         &harness,
-        ("PUT", "state.json"),
         InfrastructureAction::State(StateAction::Rename(RenameSource {
             project: Some("old".into()),
             package: None,
@@ -1429,9 +1427,8 @@ async fn an_unlock_interrupted_before_its_release_still_releases() {
     // The signal lands while the command is still reading the lock, before
     // its release has been sent.
     let error = interrupted_at(
-        &server,
+        (&server, "GET", "state.json"),
         &harness,
-        ("GET", "state.json"),
         InfrastructureAction::Unlock {
             lock_identifier: Some(lock.lock_identifier.clone()),
             scope: UnlockScope::default(),

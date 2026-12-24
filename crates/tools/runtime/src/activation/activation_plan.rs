@@ -257,17 +257,17 @@ mod tests {
     /// would (relative to its cache entry, `true` for the executable ones) and
     /// record them. Returns the entry's directory.
     fn fetched(
-        cache_dir: &std::path::Path,
-        tool: (&str, &str),
+        tool: (&std::path::Path, &str, &str),
         locked: &LockedToolPlatform,
         files: &[(&str, bool)],
     ) -> std::path::PathBuf {
+        let (cache_dir, name, version) = tool;
         let source = locked.to_tool_source().unwrap();
         let platform = current_platform_key();
         let entry = crate::ToolCacheEntry::new(&crate::ToolCacheKey {
             cache_root: cache_dir,
-            name: tool.0,
-            version: tool.1,
+            name,
+            version,
             platform: &platform,
             source: &source,
         });
@@ -421,8 +421,7 @@ mod tests {
         let lockfile_path = temp.path().join("cuenv.lock");
         let cache_dir = temp.path().join("cache");
         let bin_dir = fetched(
-            &cache_dir,
-            ("jq", "1.7.1"),
+            (&cache_dir, "jq", "1.7.1"),
             &github_jq(),
             &[("bin/jq", true)],
         )
@@ -469,8 +468,7 @@ mod tests {
         let cache_dir = temp.path().join("cache");
         let locked = lockfile.tools["mytool"].platforms[&current_platform_key()].clone();
         let digest_dir = fetched(
-            &cache_dir,
-            ("mytool", "0.18.0"),
+            (&cache_dir, "mytool", "0.18.0"),
             &locked,
             &[("mytool", true)],
         );
@@ -484,8 +482,7 @@ mod tests {
             ..locked
         };
         fetched(
-            &cache_dir,
-            ("mytool", "0.18.0"),
+            (&cache_dir, "mytool", "0.18.0"),
             &other,
             &[("mytool", true)],
         );
@@ -523,8 +520,7 @@ mod tests {
         let cache_dir = temp.path().join("cache");
         let locked = lockfile.tools["mytool"].platforms[&current_platform_key()].clone();
         let tool_dir = fetched(
-            &cache_dir,
-            ("mytool", "1.2.3"),
+            (&cache_dir, "mytool", "1.2.3"),
             &locked,
             &[
                 ("bin/mytool", true),
@@ -604,8 +600,7 @@ mod tests {
         let lockfile_path = temp.path().join("cuenv.lock");
         let cache_dir = temp.path().join("cache");
         let bin_dir = fetched(
-            &cache_dir,
-            ("jq", "1.7.1"),
+            (&cache_dir, "jq", "1.7.1"),
             &github_jq(),
             &[("bin/jq", true)],
         )
@@ -664,8 +659,7 @@ mod tests {
         let cache_dir = temp.path().join("cache");
         let locked = lockfile.tools["foundationdb"].platforms[&platform_key_for_test].clone();
         let tool_dir = fetched(
-            &cache_dir,
-            ("foundationdb", "7.3.63"),
+            (&cache_dir, "foundationdb", "7.3.63"),
             &locked,
             &[
                 ("bin/fdbcli", true),
@@ -740,7 +734,7 @@ mod tests {
             }),
             ..github_jq()
         };
-        fetched(&cache_dir, ("jq", "1.7.1"), &other, &[("bin/jq", true)]);
+        fetched((&cache_dir, "jq", "1.7.1"), &other, &[("bin/jq", true)]);
 
         let options = ToolActivationResolveOptions::new(&lockfile, &lockfile_path)
             .with_cache_dir(cache_dir.clone());
@@ -750,8 +744,7 @@ mod tests {
 
         // Its own entry is found, until the binary stops being executable.
         let entry_dir = fetched(
-            &cache_dir,
-            ("jq", "1.7.1"),
+            (&cache_dir, "jq", "1.7.1"),
             &github_jq(),
             &[("bin/jq", true)],
         );

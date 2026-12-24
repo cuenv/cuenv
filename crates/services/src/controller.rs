@@ -399,7 +399,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn script_service(script: &str, restart_never: bool) -> Service {
+    fn never_restarted_script_service(script: &str) -> Service {
         use cuenv_core::manifest::{Entrypoint, RestartPolicy, Script};
         Service {
             entrypoint: Entrypoint::Script(Script {
@@ -407,7 +407,7 @@ mod tests {
                 script_shell: None,
                 shell_options: None,
             }),
-            restart: restart_never.then(|| RestartPolicy {
+            restart: Some(RestartPolicy {
                 mode: Some("never".to_string()),
                 backoff: None,
                 max_restarts: None,
@@ -448,8 +448,14 @@ mod tests {
     #[tokio::test]
     async fn a_service_that_dies_after_startup_fails_the_run() {
         let mut services = HashMap::new();
-        services.insert("job".to_string(), script_service("sleep 0.3; exit 7", true));
-        services.insert("peer".to_string(), script_service("sleep 30", true));
+        services.insert(
+            "job".to_string(),
+            never_restarted_script_service("sleep 0.3; exit 7"),
+        );
+        services.insert(
+            "peer".to_string(),
+            never_restarted_script_service("sleep 30"),
+        );
 
         let (result, _project) = bring_up(services, CancellationToken::new()).await;
 
@@ -465,7 +471,10 @@ mod tests {
     #[tokio::test]
     async fn an_operator_requested_stop_is_a_clean_exit() {
         let mut services = HashMap::new();
-        services.insert("peer".to_string(), script_service("sleep 30", true));
+        services.insert(
+            "peer".to_string(),
+            never_restarted_script_service("sleep 30"),
+        );
         let shutdown = CancellationToken::new();
         let stopper = shutdown.clone();
         tokio::spawn(async move {
@@ -483,7 +492,7 @@ mod tests {
     #[tokio::test]
     async fn a_service_that_exits_zero_is_a_clean_exit() {
         let mut services = HashMap::new();
-        services.insert("once".to_string(), script_service("exit 0", true));
+        services.insert("once".to_string(), never_restarted_script_service("exit 0"));
 
         let (result, _project) = bring_up(services, CancellationToken::new()).await;
         result.expect("exit 0 with no restart is success");
@@ -495,7 +504,10 @@ mod tests {
     async fn a_down_request_stops_the_controller_cleanly() {
         let project = tempfile::tempdir().unwrap();
         let mut services = HashMap::new();
-        services.insert("peer".to_string(), script_service("sleep 30", true));
+        services.insert(
+            "peer".to_string(),
+            never_restarted_script_service("sleep 30"),
+        );
         let session = Arc::new(SessionManager::create(project.path(), "up-test").unwrap());
         let graph = build_service_graph(&services).unwrap();
         let controller = ServiceController::new(

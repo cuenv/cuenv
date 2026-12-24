@@ -2625,7 +2625,12 @@ where
                     span,
                 );
             }
-            let val = close_value(val, state, closedness, span);
+            let val = Closer {
+                state: &mut *state,
+                closedness,
+                span,
+            }
+            .close(val);
             state.arena.alloc_val(val, span)
         }
         UniverseSymbol::And => {
@@ -4722,33 +4727,38 @@ where
     pub default_resolver: &'a6 DR,
 }
 
-/// `close(value)`: a struct is closed, and so is each struct of a
-/// disjunction (`close(*{} | 0)` closes the default `{}`).
-fn close_value<R: StdlibRegistry, C: ClosednessPolicy>(
-    mut value: VertexValue,
-    state: &mut EngineState<'_, R>,
-    closedness: &C,
+/// What `close(value)` closes a value with.
+struct Closer<'s, 'a, R: StdlibRegistry, C: ClosednessPolicy> {
+    state: &'s mut EngineState<'a, R>,
+    closedness: &'s C,
     span: Span,
-) -> VertexValue {
-    let VertexValue::Disjunction(data) = &value else {
-        closedness.apply_close(&mut value, &state.arena, span);
-        return value;
-    };
-    let mut closed = (**data).clone();
-    let mut default_vertex = None;
-    for branch in &mut closed.variants {
-        let original = branch.vertex;
-        let inner = state.arena.vertex(original).value.clone();
-        let inner = close_value(inner, state, closedness, span);
-        branch.vertex = state.arena.alloc_val(inner, span);
-        if closed.default_vertex == Some(original) {
-            default_vertex = Some(branch.vertex);
+}
+
+impl<R: StdlibRegistry, C: ClosednessPolicy> Closer<'_, '_, R, C> {
+    /// `close(value)`: a struct is closed, and so is each struct of a
+    /// disjunction (`close(*{} | 0)` closes the default `{}`).
+    fn close(&mut self, mut value: VertexValue) -> VertexValue {
+        let VertexValue::Disjunction(data) = &value else {
+            self.closedness
+                .apply_close(&mut value, &self.state.arena, self.span);
+            return value;
+        };
+        let mut closed = (**data).clone();
+        let mut default_vertex = None;
+        for branch in &mut closed.variants {
+            let original = branch.vertex;
+            let inner = self.state.arena.vertex(original).value.clone();
+            let inner = self.close(inner);
+            branch.vertex = self.state.arena.alloc_val(inner, self.span);
+            if closed.default_vertex == Some(original) {
+                default_vertex = Some(branch.vertex);
+            }
         }
+        if closed.default_vertex.is_some() {
+            closed.default_vertex = default_vertex;
+        }
+        VertexValue::Disjunction(Arc::new(closed))
     }
-    if closed.default_vertex.is_some() {
-        closed.default_vertex = default_vertex;
-    }
-    VertexValue::Disjunction(Arc::new(closed))
 }
 
 /// Materializes `id` and also evaluates the optional fields (`x?: int`) below
