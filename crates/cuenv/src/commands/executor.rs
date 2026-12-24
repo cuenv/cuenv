@@ -103,6 +103,10 @@ impl CommandExecutor {
                 super::infrastructure::types::ImportScope::Directory(&target_path),
             )?;
         }
+        // What `scripts.gen.cue` held when the evaluation began. Another cuenv
+        // process that publishes it meanwhile leaves this one with a value
+        // computed without it, and nothing left to write.
+        let mut generated = super::autosync::generated_print(&target_path);
         let loaded = match self.load_local_module(&target_path) {
             Ok(loaded) => loaded,
             // A reference to a script added since the last sync fails the
@@ -112,6 +116,7 @@ impl CommandExecutor {
                 if self.recover_scripts(super::autosync::RecoveryScope::Project(&target_path)) =>
             {
                 tracing::debug!(%error, "evaluating again after updating scripts.gen.cue");
+                generated = super::autosync::generated_print(&target_path);
                 self.load_local_module(&target_path)
                     .map_err(|error| friendlier_load_error(module_root.as_deref(), error))?
             }
@@ -123,7 +128,8 @@ impl CommandExecutor {
         // the cache unlocked.
         if let Some((module_root, value)) = loaded {
             let evaluated = self.autosync(&module_root, &target_path, value.as_ref())?;
-            if evaluated == super::autosync::Evaluated::Stale {
+            let republished = super::autosync::generated_print(&target_path) != generated;
+            if evaluated == super::autosync::Evaluated::Stale || republished {
                 self.forget_local_module(&target_path)?;
                 self.load_local_module(&target_path)?;
             }
