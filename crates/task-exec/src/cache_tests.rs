@@ -2599,3 +2599,106 @@ fn a_blank_input_means_the_project_directory_below_the_hasher_root() {
         .collect();
     assert_eq!(normalized, ["app", "app", "app", "app/src/**"]);
 }
+
+/// An action cache whose every result comes from "elsewhere".
+struct RemoteOnly(ActionResult);
+
+#[async_trait::async_trait]
+impl cuenv_cas::ActionCache for RemoteOnly {
+    async fn lookup(&self, _action_digest: &Digest) -> cuenv_cas::Result<Option<ActionResult>> {
+        Ok(Some(self.0.clone()))
+    }
+
+    async fn lookup_with_source(
+        &self,
+        _action_digest: &Digest,
+    ) -> cuenv_cas::Result<Option<(ActionResult, cuenv_cas::CacheSource)>> {
+        Ok(Some((self.0.clone(), cuenv_cas::CacheSource::Remote)))
+    }
+
+    async fn update(
+        &self,
+        _action_digest: &Digest,
+        _result: &ActionResult,
+    ) -> cuenv_cas::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_remote_result_whose_tree_and_root_disagree_is_a_miss() {
+    use cuenv_cas::CanonicalMessage;
+    use cuenv_cas::Cas;
+    use cuenv_cas::message::{Directory, FileNode, Tree};
+
+    let temp = TempDir::new().unwrap();
+    let mut cache = make_cache(temp.path());
+    let store = LocalCas::open(temp.path()).unwrap();
+
+    let mut trees = Vec::new();
+    for content in [&b"alpha"[..], &b"beta"[..]] {
+        let root = Directory {
+            files: vec![FileNode {
+                name: "f".into(),
+                digest: store.put_bytes(content).await.unwrap(),
+                is_executable: false,
+            }],
+            directories: vec![],
+            symlinks: vec![],
+        };
+        // The blob a root digest names must be there for the checks that come
+        // before the one under test.
+        let root_digest = store
+            .put_bytes(&root.to_canonical_bytes().unwrap())
+            .await
+            .unwrap();
+        let tree = Tree {
+            root,
+            children: vec![],
+        };
+        let tree_digest = store
+            .put_bytes(&tree.to_canonical_bytes().unwrap())
+            .await
+            .unwrap();
+        trees.push((tree_digest, root_digest));
+    }
+    let task = make_task(
+        "true",
+        &[],
+        TaskPaths {
+            inputs: &[],
+            outputs: &["dist"],
+        },
+    );
+    let result_for = |tree: &Digest, root: &Digest| ActionResult {
+        output_files: vec![],
+        output_directories: vec![OutputDirectory {
+            path: "dist".into(),
+            tree_digest: tree.clone(),
+            root_directory_digest: Some(root.clone()),
+        }],
+        exit_code: 0,
+        stdout_digest: None,
+        stderr_digest: None,
+        execution_metadata: ExecutionMetadata::default(),
+    };
+    let action = Digest::of_bytes(b"action");
+
+    cache.action_cache = Arc::new(RemoteOnly(result_for(&trees[0].0, &trees[0].1)));
+    assert!(
+        super::lookup(&cache, &action, &task)
+            .await
+            .unwrap()
+            .is_some(),
+        "a tree and a root that agree are a hit"
+    );
+
+    cache.action_cache = Arc::new(RemoteOnly(result_for(&trees[0].0, &trees[1].1)));
+    assert!(
+        super::lookup(&cache, &action, &task)
+            .await
+            .unwrap()
+            .is_none(),
+        "a tree and a root that describe different directories must not be used"
+    );
+}

@@ -1040,6 +1040,32 @@ pub async fn lookup_with_source(
         return Ok(None);
     }
 
+    // A result from outside this machine names each output directory by its
+    // tree and by its root digest. Agreement is checked before the result is
+    // used or kept: otherwise the workspace and the consumers of the output
+    // could be given different contents. One tree blob is read per directory.
+    if source == CacheSource::Remote {
+        match cuenv_cas::inconsistent_roots(cache.cas.as_ref(), &result).await {
+            Ok(inconsistent) if inconsistent.is_empty() => {}
+            Ok(inconsistent) => {
+                tracing::warn!(
+                    action = %action_digest,
+                    directories = ?inconsistent,
+                    "ignoring action cache result whose tree and root digest disagree"
+                );
+                return Ok(None);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    action = %action_digest,
+                    %error,
+                    "could not check cached result trees; treating as a miss"
+                );
+                return Ok(None);
+            }
+        }
+    }
+
     Ok(Some((result, source)))
 }
 
