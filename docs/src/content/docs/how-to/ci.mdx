@@ -156,6 +156,12 @@ whose `when` omits `pullRequest`. It generates a separate workflow, so
 `manual: true` can still run those tasks on a branch. cuenv's own `darwin`
 pipeline in `env.cue` does this.
 
+A pipeline whose `manual` trigger declares an input named `tag_name` is a release
+that can be started by hand. A manual run checks out `refs/tags/<tag_name>` in
+every job, so it fails when that tag does not exist, and sets `GITHUB_REF_NAME`
+and `GITHUB_REF_TYPE` to the tag and `tag`. A run started by a release or any
+other event is unchanged.
+
 ## Affected-task detection
 
 `cuenv ci` runs the **same DAG locally** that CI runs — there is no separate code
