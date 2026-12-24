@@ -458,8 +458,8 @@ pub(super) fn create_branch_and_commit(
         let path_str = String::from_utf8_lossy(rel_path);
 
         // Use lstat (no symlink follow) to get file metadata
-        let fs_metadata = match gix::index::fs::Metadata::from_path_no_follow(&abs_path) {
-            Ok(m) => m,
+        match gix::index::fs::Metadata::from_path_no_follow(&abs_path) {
+            Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // File was deleted — remove from tree
                 editor.remove(path_str.as_ref()).map_err(|e| {
@@ -479,15 +479,6 @@ pub(super) fn create_branch_and_commit(
                     "Ensure the file is accessible before running release prepare",
                 ));
             }
-        };
-
-        // Skip unchanged files using stat comparison (avoids reading+hashing every file)
-        if let Ok(fs_stat) = gix::index::entry::Stat::from_fs(&fs_metadata)
-            && entry
-                .stat
-                .matches(&fs_stat, gix::index::entry::stat::Options::default())
-        {
-            continue;
         }
 
         let metadata = abs_path.symlink_metadata().map_err(|e| {
@@ -518,13 +509,6 @@ pub(super) fn create_branch_and_commit(
             })?
         };
 
-        let blob_id = repo.write_blob(&content).map_err(|e| {
-            cuenv_core::Error::execution_with_help(
-                format!("Failed to write blob: {e}"),
-                "Object database may be corrupted",
-            )
-        })?;
-
         // Determine the correct entry kind from the worktree metadata
         let kind = if metadata.is_symlink() {
             EntryKind::Link
@@ -533,6 +517,28 @@ pub(super) fn create_branch_and_commit(
         } else {
             EntryKind::Blob
         };
+
+        // A file is unchanged when its bytes and kind are the index's, not
+        // when its stat data matches: a file rewritten in the same second with
+        // the same length keeps stat data the index cannot tell apart, and
+        // the release would commit it as it was.
+        let hashed = gix::objs::compute_hash(repo.object_hash(), gix::object::Kind::Blob, &content)
+            .map_err(|e| {
+                cuenv_core::Error::execution_with_help(
+                    format!("Failed to hash '{path_str}': {e}"),
+                    "Object database may be corrupted",
+                )
+            })?;
+        if hashed == entry.id && gix::index::entry::Mode::from(kind) == entry.mode {
+            continue;
+        }
+
+        let blob_id = repo.write_blob(&content).map_err(|e| {
+            cuenv_core::Error::execution_with_help(
+                format!("Failed to write blob: {e}"),
+                "Object database may be corrupted",
+            )
+        })?;
 
         editor
             .upsert(path_str.as_ref(), kind, blob_id)
@@ -694,4 +700,85 @@ pub(super) fn create_branch_and_commit(
         .map_err(|error| stale_index(&error))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::create_branch_and_commit;
+    use crate::test_git::{commit_all, init_repository};
+    use std::fs;
+
+    /// The tree of the commit a branch points to, as the bytes of one file.
+    fn committed(repo: &gix::Repository, branch: &str, file: &str) -> Vec<u8> {
+        let commit = repo
+            .find_reference(&format!("refs/heads/{branch}"))
+            .unwrap()
+            .peel_to_commit()
+            .unwrap();
+        let entry = commit
+            .tree()
+            .unwrap()
+            .lookup_entry_by_path(file)
+            .unwrap()
+            .unwrap();
+        entry.object().unwrap().data.clone()
+    }
+
+    /// Rewrite the index so each entry records the stat data its file has
+    /// now, as it would if the file was rewritten in the same second with the
+    /// same length.
+    fn record_current_stat(root: &std::path::Path) {
+        let repo = gix::open(root).unwrap();
+        let mut index = gix::index::File::at(
+            repo.index_path(),
+            repo.object_hash(),
+            true,
+            gix::index::decode::Options::default(),
+        )
+        .unwrap();
+        let paths: Vec<_> = index
+            .entries()
+            .iter()
+            .map(|entry| {
+                gix::path::from_bstr(entry.path(&index))
+                    .unwrap()
+                    .into_owned()
+            })
+            .collect();
+        for (entry, path) in index.entries_mut().iter_mut().zip(paths) {
+            let metadata = gix::index::fs::Metadata::from_path_no_follow(&root.join(path)).unwrap();
+            entry.stat = gix::index::entry::Stat::from_fs(&metadata).unwrap();
+        }
+        index
+            .write(
+                gix::index::write::Options::default(),
+                gix_fs::SharedPermissions::default(),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_same_length_edit_that_keeps_its_stat_data_is_committed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        init_repository(root).unwrap();
+        fs::write(root.join("version.txt"), "version = 0.1.0\n").unwrap();
+        fs::write(root.join("other.txt"), "unchanged\n").unwrap();
+        commit_all(root, "initial").unwrap();
+
+        fs::write(root.join("version.txt"), "version = 0.2.0\n").unwrap();
+        record_current_stat(root);
+
+        create_branch_and_commit(root, "release/test", "release: test").unwrap();
+
+        let repo = gix::open(root).unwrap();
+        assert_eq!(
+            committed(&repo, "release/test", "version.txt"),
+            b"version = 0.2.0\n"
+        );
+        assert_eq!(
+            committed(&repo, "release/test", "other.txt"),
+            b"unchanged\n"
+        );
+    }
 }
