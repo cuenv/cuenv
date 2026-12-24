@@ -284,6 +284,18 @@ schema.#Project & {
 				]
 			}
 
+			// The `sync-check` pipeline for Tartan (code.rawkode.dev). The task builds
+			// this checkout's cuenv and runs that pipeline with it (see
+			// `tasks.tartan."sync-check"`).
+			"tartan-sync-check": {
+				providers: ["tartan"]
+				when: {
+					branch:      "main"
+					pullRequest: true
+				}
+				tasks: [_t.tartan."sync-check"]
+			}
+
 			// Runs on GitHub and, as a native pipeline, on Tartan (code.rawkode.dev).
 			// The checks are listed one by one, not as the `checks` group, because
 			// the cuenv a Tartan runner starts is pinned and still fails a pipeline
@@ -700,6 +712,32 @@ schema.#Project & {
 				args:    ["test", "--test", "bdd"]
 				inputs:  list.Concat([_baseInputs, ["_tests/**", "schema/**", "cue.mod/**"]])
 				outputs: [".test"]
+			}
+		}
+
+		// --- Tartan ---
+		tartan: {
+			type: "group"
+
+			// Runs the `sync-check` pipeline with a cuenv built from this checkout.
+			// On GitHub the workflow builds that cuenv and puts it on PATH
+			// (`ci.cuenv.version: "self"`). A Tartan runner starts the cuenv its
+			// project pinned, and that one cannot run the pipeline's tasks: they
+			// rehearse the release and check the schema of this commit, so they need
+			// the commit's own cuenv. `nix build` is a no-op for a cuenv that Cachix
+			// or an earlier run holds, so only the first run of a commit pays for it.
+			"sync-check": schema.#Task & {
+				// Builds with the host's Nix and runs tasks that read the git history.
+				hermetic: false
+				script: """
+					#!/usr/bin/env bash
+					set -euo pipefail
+					out="$(nix build .#cuenv --no-link --print-out-paths --accept-flake-config)"
+					export PATH="$out/bin:$PATH"
+					cuenv version
+					exec cuenv ci --pipeline sync-check --all
+					"""
+				inputs: ["env.cue", "Cargo.toml", "Cargo.lock", "flake.nix", "flake.lock", "crates/**", "schema/**", "contrib/**", "cuenv.lock"]
 			}
 		}
 
