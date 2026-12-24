@@ -147,9 +147,28 @@ enum Corepack {
     Omit,
 }
 
-fn seed_node_prefix(home: &Path, version: &str, corepack: Corepack) -> TestResult {
+/// Lay out a fetched Node the way a download of the locked source would, and
+/// record it, so the run finds it in the cache. `repo` is the project's root
+/// and the home directory it runs with.
+fn seed_node_prefix(repo: (&Path, &Path), version: &str, corepack: Corepack) -> TestResult {
+    let (root, home) = repo;
+    let lockfile = load_lockfile(root)?;
+    let locked = locked_node(&lockfile)?
+        .current_platform()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "node should lock this platform"))?;
+    let source = locked.to_tool_source().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "node source should be readable")
+    })?;
+    let platform = cuenv_core::lockfile::current_platform();
     for cache_root in cache_roots(home) {
-        let prefix = cache_root.join("cuenv/tools/url/node").join(version);
+        let entry = cuenv_tool_runtime::ToolCacheEntry::new(&cuenv_tool_runtime::ToolCacheKey {
+            cache_root: &cache_root.join("cuenv/tools"),
+            name: "node",
+            version,
+            platform: &platform,
+            source: &source,
+        });
+        let prefix = entry.dir().to_path_buf();
         write_executable(
             &prefix.join("bin/node"),
             &format!("#!/bin/sh\necho v{version}-cuenv-fixture\n"),
@@ -179,6 +198,20 @@ fn seed_node_prefix(home: &Path, version: &str, corepack: Corepack) -> TestResul
             prefix.join("include/node/node.h"),
             b"#define NODE_FIXTURE 1\n",
         )?;
+
+        let mut recorded = vec![prefix.join("bin/node"), prefix.join("bin/npm")];
+        recorded.push(prefix.join("bin/npx"));
+        if matches!(corepack, Corepack::Include) {
+            recorded.push(prefix.join("bin/corepack"));
+        }
+        let files: Vec<_> = recorded
+            .iter()
+            .map(|path| cuenv_tool_runtime::ProducedFile {
+                path,
+                executable: true,
+            })
+            .collect();
+        entry.commit(&files, None)?;
     }
 
     Ok(())
@@ -282,7 +315,7 @@ fn exec_activates_node_24_lts_prefix_with_corepack() -> TestResult {
     let output = run_cuenv(&root, &home, &["sync", "lock"])?;
     assert!(output.success, "sync lock failed: {}", output.stderr);
 
-    seed_node_prefix(&home, "24.14.0", Corepack::Include)?;
+    seed_node_prefix((&root, &home), "24.14.0", Corepack::Include)?;
 
     let output = run_cuenv(&root, &home, &["exec", "--", "node", "--version"])?;
     assert!(output.success, "node exec failed: {}", output.stderr);
@@ -318,7 +351,7 @@ fn exec_activates_node_25_prefix_without_corepack() -> TestResult {
     let output = run_cuenv(&root, &home, &["sync", "lock"])?;
     assert!(output.success, "sync lock failed: {}", output.stderr);
 
-    seed_node_prefix(&home, "25.8.1", Corepack::Omit)?;
+    seed_node_prefix((&root, &home), "25.8.1", Corepack::Omit)?;
 
     let output = run_cuenv(&root, &home, &["exec", "--", "node", "--version"])?;
     assert!(output.success, "node exec failed: {}", output.stderr);
