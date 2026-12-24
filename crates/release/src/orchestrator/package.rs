@@ -131,6 +131,7 @@ impl ReleaseOrchestrator {
                     Some(path.clone()),
                 )
             })?;
+            crate::portable::ensure_built_for(&bytes, *target, &path.display().to_string())?;
             crate::portable::ensure_portable(&bytes, &path.display().to_string())?;
             let archive_name = format!("{}-{}", self.config.name, target.short_id());
             let sha256 = hex::encode(Sha256::digest(&bytes));
@@ -207,6 +208,7 @@ impl ReleaseOrchestrator {
                 Some(binary_path.clone()),
             )
         })?;
+        crate::portable::ensure_built_for(&bytes, target, &binary_path.display().to_string())?;
         crate::portable::ensure_portable(&bytes, &binary_path.display().to_string())?;
 
         let artifact = Artifact {
