@@ -626,6 +626,14 @@ with "No tasks to execute" even though every member passed. A Tartan runner
 starts a pinned cuenv, so list the group's members as the pipeline's tasks
 until its pin is current.
 
+A pipeline whose tasks need the cuenv of the commit under test cannot run on a
+pinned cuenv either. cuenv's own `sync-check` pipeline rehearses the release and
+checks the schema of the commit, so on Tartan the `tartan-sync-check` pipeline
+runs one task that builds the checkout's cuenv with `nix build .#cuenv` and runs
+`cuenv ci --pipeline sync-check --all` with it. It needs Nix on the runner and
+the cache that holds the build, and it deepens a shallow checkout by one commit
+because the release rehearsal reads the parent commit.
+
 ### Workflow run name, permissions, and concurrency
 
 For GitHub Actions pipelines, you can set a dynamic `run-name`, lock down
