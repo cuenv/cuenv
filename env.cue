@@ -732,6 +732,12 @@ schema.#Project & {
 				script: """
 					#!/usr/bin/env bash
 					set -euo pipefail
+					# `ci.release-rehearsal` reads the parent of the checked-out commit,
+					# which a shallow checkout lacks.
+					if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+						git fetch --quiet --deepen=1 \
+							|| echo "could not deepen the shallow checkout; ci.release-rehearsal will fail" >&2
+					fi
 					out="$(nix build .#cuenv --no-link --print-out-paths --accept-flake-config)"
 					export PATH="$out/bin:$PATH"
 					cuenv version
