@@ -22,10 +22,13 @@ case "${1:-}" in
     resize)
         stty -echo
         printf 'M0-READY\r\n'
-        IFS= read -r command
-        test "$command" = size
-        dimensions=$(stty size)
-        printf 'M0-SIZE:%s\r\n' "$dimensions"
+        # Answers every `size` command, so a test can ask again until a resize that
+        # reached the PTY after its first question shows.
+        while IFS= read -r command; do
+            test "$command" = size
+            dimensions=$(stty size)
+            printf 'M0-SIZE:%s\r\n' "$dimensions"
+        done
         ;;
     shell-level)
         printf 'M0-SHLVL:%s\r\n' "${SHLVL:-missing}"
