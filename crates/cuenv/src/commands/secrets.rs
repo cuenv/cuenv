@@ -174,7 +174,44 @@ mod tests {
             )
             .unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            wait_until_runnable(&path);
             path.to_string_lossy().into_owned()
+        }
+
+        /// Waits until `path` can be executed.
+        ///
+        /// A process another thread forks while this one has the script open
+        /// for writing inherits that descriptor until it calls `exec`, and
+        /// running the script in that window fails with "text file busy". The
+        /// window closes by itself, so a few retries are enough.
+        fn wait_until_runnable(path: &std::path::Path) {
+            for _ in 0..5_000 {
+                match std::process::Command::new(path).arg("--version").output() {
+                    Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    _ => return,
+                }
+            }
+        }
+
+        #[test]
+        fn a_fake_cli_runs_while_other_threads_start_processes() {
+            let failures = std::sync::atomic::AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..16 {
+                    scope.spawn(|| {
+                        for _ in 0..40 {
+                            let directory = tempfile::tempdir().unwrap();
+                            let op = fake_op(directory.path(), 1);
+                            if check_onepassword(&op, OnePasswordAuth::Interactive).is_err() {
+                                failures.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            }
+                        }
+                    });
+                }
+            });
+            assert_eq!(failures.load(std::sync::atomic::Ordering::SeqCst), 0);
         }
 
         #[test]
