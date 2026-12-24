@@ -274,18 +274,10 @@ impl ProjectEnvironment {
             }
         }
 
-        for name in [
-            "OP_SERVICE_ACCOUNT_TOKEN",
-            "INFISICAL_TOKEN",
-            "INFISICAL_CLIENT_SECRET",
-            "INFISICAL_AUTH_JWT",
-        ] {
-            if let Ok(token) = std::env::var(name)
-                && !token.is_empty()
-            {
-                secrets_for_redaction.push(token);
-            }
-        }
+        // The resolver credentials in the caller's environment are not listed
+        // here: `app::run` registers the values of the whole table
+        // (`cuenv_secrets::RESOLVER_ENVIRONMENT_VARIABLES`) for redaction,
+        // and the command's output goes through that one registry.
 
         Ok(CommandEnvironment {
             environment,

@@ -218,6 +218,23 @@ fn send_sighup(pid: u32, service_name: &str) {
     }
 }
 
+/// Write one line of service output to the service's log file.
+///
+/// There is no session to write to when the service opted out with
+/// `logs.persist: false`, and then nothing is written.
+/// The line is redacted first: the file outlives the process and is read by
+/// other `cuenv` invocations, so a registered secret never reaches it. A
+/// failed write is reported without the line.
+fn persist_log_line(session: Option<&SessionManager>, name: &str, plain: &str) {
+    let Some(session) = session else {
+        return;
+    };
+    let redacted = cuenv_events::redact(plain);
+    if let Err(error) = session.append_log(name, &redacted) {
+        debug!(service = name, %error, "failed to write a service log line");
+    }
+}
+
 impl ServiceSupervisor {
     /// Create a new supervisor from configuration.
     #[must_use]
@@ -404,6 +421,8 @@ impl ServiceSupervisor {
             });
 
             let log_probe = Arc::new(log_probe);
+            let persist_logs =
+                self.service.logs.as_ref().and_then(|logs| logs.persist) != Some(false);
 
             // Stream stdout
             let name_clone = self.name.clone();
@@ -418,7 +437,11 @@ impl ServiceSupervisor {
                         // The renderer decides on colour; the log file and the
                         // log probe see the text alone.
                         let plain = cuenv_events::strip_color_codes(&line);
-                        let _ = session_clone.append_log(&name_clone, &plain);
+                        persist_log_line(
+                            persist_logs.then_some(&*session_clone),
+                            &name_clone,
+                            &plain,
+                        );
                         if let Some(ref probe) = *log_probe_stdout {
                             probe.feed_line(&plain, "stdout").await;
                         }
@@ -439,7 +462,11 @@ impl ServiceSupervisor {
                         // The renderer decides on colour; the log file and the
                         // log probe see the text alone.
                         let plain = cuenv_events::strip_color_codes(&line);
-                        let _ = session_clone.append_log(&name_clone, &plain);
+                        persist_log_line(
+                            persist_logs.then_some(&*session_clone),
+                            &name_clone,
+                            &plain,
+                        );
                         if let Some(ref probe) = *log_probe_stderr {
                             probe.feed_line(&plain, "stderr").await;
                         }
@@ -793,6 +820,23 @@ impl ServiceSupervisor {
 mod tests {
     use super::*;
     use cuenv_core::manifest::{Entrypoint, Script, ServiceWatch};
+
+    /// A registered secret never reaches the log file, and a service that
+    /// opted out of persistence gets no log file at all.
+    #[test]
+    fn log_lines_are_redacted_and_honour_the_opt_out() {
+        let project = tempfile::tempdir().unwrap();
+        let session = SessionManager::create(project.path(), "log-test").unwrap();
+        cuenv_events::register_secret("service-log-marker-8f31");
+
+        persist_log_line(Some(&session), "api", "token=service-log-marker-8f31 ready");
+        let logged = std::fs::read_to_string(session.log_path("api")).unwrap();
+        assert!(!logged.contains("service-log-marker-8f31"), "{logged}");
+        assert!(logged.contains("ready"), "{logged}");
+
+        persist_log_line(None, "quiet", "token=service-log-marker-8f31");
+        assert!(!session.log_path("quiet").exists());
+    }
 
     fn line_count(path: &std::path::Path) -> usize {
         std::fs::read_to_string(path).map_or(0, |content| content.lines().count())
