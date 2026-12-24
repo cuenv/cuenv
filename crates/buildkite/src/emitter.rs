@@ -467,6 +467,20 @@ fn set_cache_directory(
     }
 }
 
+/// `word` as one shell word: unchanged when it only holds characters a shell
+/// never treats specially, single-quoted otherwise.
+fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'));
+    if plain {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
 fn valid_secret_env(name: &str) -> bool {
     if matches!(
         name,
@@ -514,7 +528,15 @@ impl Emitter for BuildkiteEmitter {
         }
 
         // Main execution step: cuenv ci --pipeline <name>
-        let cuenv_command = format!("cuenv ci --pipeline {pipeline_name}");
+        let cuenv_command = ir.pipeline.project_path.as_ref().map_or_else(
+            || format!("cuenv ci --pipeline {pipeline_name}"),
+            |path| {
+                format!(
+                    "cuenv ci --pipeline {pipeline_name} --path {}",
+                    shell_word(path)
+                )
+            },
+        );
         let mut main_step = CommandStep {
             label: Some(self.format_label(
                 &format!("Run pipeline: {pipeline_name}"),
@@ -1050,6 +1072,28 @@ mod tests {
         assert!(!untrusted_yaml.contains("CUENV_REMOTE_CACHE:"));
         assert!(untrusted_yaml.contains("CUENV_REMOTE_CACHE_UPLOAD: 'false'"));
         assert!(untrusted_yaml.contains("/tmp/cuenv-cache/untrusted"));
+        Ok(())
+    }
+    #[test]
+    fn thin_pipeline_keeps_the_scope_it_was_exported_for() -> EmitterResult<()> {
+        let mut ir = make_ir(vec![make_task("build", &["cargo", "build"])]);
+        let unscoped = BuildkiteEmitter::new().emit_thin(&ir)?;
+        assert!(
+            unscoped.contains("cuenv ci --pipeline test-pipeline\n"),
+            "{unscoped}"
+        );
+        assert!(!unscoped.contains("--path"), "{unscoped}");
+
+        ir.pipeline.project_path = Some("services/api".to_string());
+        let scoped = BuildkiteEmitter::new().emit_thin(&ir)?;
+        assert!(
+            scoped.contains("cuenv ci --pipeline test-pipeline --path services/api"),
+            "{scoped}"
+        );
+
+        ir.pipeline.project_path = Some("my services/it's".to_string());
+        let quoted = BuildkiteEmitter::new().emit_thin(&ir)?;
+        assert!(quoted.contains("--path 'my services/it'\\''s'"), "{quoted}");
         Ok(())
     }
 }

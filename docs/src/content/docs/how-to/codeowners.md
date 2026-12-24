@@ -74,6 +74,13 @@ A `.rules.cue` under an excluded directory is neither synced nor merged into
 `CODEOWNERS`. Syncing that directory on its own (`cuenv sync rules` there)
 still works.
 
+`CODEOWNERS` is one file for the repository. Syncing a single directory
+(`cuenv sync rules` there) rewrites that directory's entries and keeps the
+entries of every other directory, so the next `cuenv sync --check` anywhere is
+clean. If another directory's `.rules.cue` cannot be evaluated, the single
+directory sync still writes its own ignore and editor files, leaves
+`CODEOWNERS` as it is, says so and exits non-zero.
+
 ## Commands
 
 Generate or update all generated files, including CODEOWNERS:

@@ -125,26 +125,47 @@ pub trait GitHubConfigExt {
     ///
     /// Pipeline-specific config overrides CI-level defaults. Fields are merged
     /// with pipeline config taking precedence over global config.
-    fn github_config_for_pipeline(&self, pipeline_name: &str) -> GitHubConfig;
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error naming the layer (`ci.provider.github` or
+    /// the pipeline's `provider.github`) and the field when a layer cannot be
+    /// decoded, so one invalid setting never discards the valid ones around it.
+    fn github_config_for_pipeline(&self, pipeline_name: &str) -> cuenv_core::Result<GitHubConfig>;
+}
+
+/// Decode one `github` provider layer, naming the layer and field on failure.
+fn decode_layer(layer: &str, value: &serde_json::Value) -> cuenv_core::Result<GitHubConfig> {
+    serde_path_to_error::deserialize::<_, GitHubConfig>(value).map_err(|error| {
+        cuenv_core::Error::configuration(format!(
+            "invalid GitHub configuration in {layer} at `{}`: {}",
+            error.path(),
+            error.inner()
+        ))
+    })
 }
 
 impl GitHubConfigExt for CI {
-    fn github_config_for_pipeline(&self, pipeline_name: &str) -> GitHubConfig {
-        let global = self
-            .provider
-            .as_ref()
-            .and_then(|p| p.get("github"))
-            .and_then(|v| serde_json::from_value::<GitHubConfig>(v.clone()).ok())
-            .unwrap_or_default();
+    fn github_config_for_pipeline(&self, pipeline_name: &str) -> cuenv_core::Result<GitHubConfig> {
+        let global = match self.provider.as_ref().and_then(|p| p.get("github")) {
+            Some(value) => decode_layer("`ci.provider.github`", value)?,
+            None => GitHubConfig::default(),
+        };
 
-        let pipeline_config = self
+        let pipeline_config = match self
             .pipelines
             .get(pipeline_name)
             .and_then(|p| p.provider.as_ref())
             .and_then(|p| p.get("github"))
-            .and_then(|v| serde_json::from_value::<GitHubConfig>(v.clone()).ok());
+        {
+            Some(value) => Some(decode_layer(
+                &format!("`ci.pipelines.{pipeline_name}.provider.github`"),
+                value,
+            )?),
+            None => None,
+        };
 
-        match pipeline_config {
+        Ok(match pipeline_config {
             Some(pipeline) => {
                 let checkout = match (&global.checkout, &pipeline.checkout) {
                     (Some(g), Some(p)) => Some(g.merge(p)),
@@ -189,7 +210,7 @@ impl GitHubConfigExt for CI {
                 }
             }
             None => global,
-        }
+        })
     }
 }
 
@@ -243,7 +264,7 @@ mod tests {
         };
 
         // Pipeline with override
-        let ci_config = ci.github_config_for_pipeline("ci");
+        let ci_config = ci.github_config_for_pipeline("ci").unwrap();
         assert_eq!(
             ci_config.runner,
             Some(StringOrVec::String("self-hosted".to_string()))
@@ -252,7 +273,7 @@ mod tests {
         assert!(ci_config.hestia.is_some()); // Inherited from global
 
         // Pipeline without override
-        let release_config = ci.github_config_for_pipeline("release");
+        let release_config = ci.github_config_for_pipeline("release").unwrap();
         assert_eq!(
             release_config.runner,
             Some(StringOrVec::String("ubuntu-latest".to_string()))
@@ -355,7 +376,7 @@ mod tests {
         };
 
         // Returns global config when pipeline doesn't exist
-        let config = ci.github_config_for_pipeline("nonexistent");
+        let config = ci.github_config_for_pipeline("nonexistent").unwrap();
         assert_eq!(
             config.runner,
             Some(StringOrVec::String("ubuntu-latest".to_string()))
@@ -366,7 +387,7 @@ mod tests {
     fn test_github_config_no_global_config() {
         let ci = CI::default();
 
-        let config = ci.github_config_for_pipeline("any");
+        let config = ci.github_config_for_pipeline("any").unwrap();
         // Returns default config when no global config
         assert!(config.runner.is_none());
     }
@@ -431,5 +452,73 @@ mod tests {
 
         let parsed: TrustedPublishingConfig = serde_json::from_value(value).unwrap();
         assert_eq!(parsed.cue_registry, Some(true));
+    }
+    fn ci_with_layers(
+        global: Option<serde_json::Value>,
+        pipeline: Option<serde_json::Value>,
+    ) -> CI {
+        CI {
+            provider: global
+                .map(|github| serde_json::from_value(json!({ "github": github })).unwrap()),
+            pipelines: BTreeMap::from([(
+                "ci".to_string(),
+                Pipeline {
+                    tasks: vec![PipelineTask::Simple(TaskRef::from_name("test"))],
+                    provider: pipeline
+                        .map(|github| serde_json::from_value(json!({ "github": github })).unwrap()),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_invalid_global_setting_is_an_error_naming_the_layer_and_field() {
+        let ci = ci_with_layers(
+            Some(json!({ "runner": "self-hosted", "timeoutMinutes": 4_294_967_296_u64 })),
+            None,
+        );
+        let message = ci.github_config_for_pipeline("ci").unwrap_err().to_string();
+        assert!(message.contains("`ci.provider.github`"), "{message}");
+        assert!(message.contains("timeoutMinutes"), "{message}");
+    }
+
+    #[test]
+    fn an_invalid_pipeline_setting_is_an_error_naming_the_pipeline() {
+        let ci = ci_with_layers(
+            Some(json!({ "runner": "self-hosted" })),
+            Some(json!({ "timeoutMinutes": 4_294_967_296_u64 })),
+        );
+        let message = ci.github_config_for_pipeline("ci").unwrap_err().to_string();
+        assert!(
+            message.contains("`ci.pipelines.ci.provider.github`"),
+            "{message}"
+        );
+        assert!(message.contains("timeoutMinutes"), "{message}");
+    }
+
+    #[test]
+    fn a_setting_of_the_wrong_type_is_an_error_rather_than_dropping_the_layer() {
+        let ci = ci_with_layers(
+            Some(json!({ "runner": "self-hosted", "timeoutMinutes": "soon" })),
+            None,
+        );
+        assert!(ci.github_config_for_pipeline("ci").is_err());
+    }
+
+    #[test]
+    fn valid_layers_still_merge() {
+        let ci = ci_with_layers(
+            Some(json!({ "runner": "self-hosted", "timeoutMinutes": 25 })),
+            Some(json!({ "token": false })),
+        );
+        let config = ci.github_config_for_pipeline("ci").unwrap();
+        assert_eq!(config.timeout_minutes, Some(25));
+        assert_eq!(config.token, Some(false));
+        assert_eq!(
+            config.runner,
+            Some(StringOrVec::String("self-hosted".to_string()))
+        );
     }
 }

@@ -52,6 +52,12 @@ fn sync_path(request: SyncRequest<'_>) -> Result<SyncResult> {
         executor,
         ..
     } = request;
+    // A relative path such as `.` would make every path derived from it
+    // relative to the wrong directory (CODEOWNERS entries included).
+    let canonical = path.canonicalize().map_err(|e| {
+        cuenv_core::Error::io_with_path("canonicalize sync path", path.to_path_buf(), e)
+    })?;
+    let path = canonical.as_path();
     let rules_file = path.join(".rules.cue");
 
     if !rules_file.exists() {
@@ -74,13 +80,31 @@ fn sync_path(request: SyncRequest<'_>) -> Result<SyncResult> {
         },
     )?;
 
-    if let Some(project) = build_project_owners(path, &repo_root, &config) {
-        let codeowners_output = sync_codeowners(&repo_root, &[project], &options.mode)?;
-        if !codeowners_output.is_empty() {
+    // CODEOWNERS is one file for the repository: this directory's entries
+    // must be merged into every other directory's, never replace them.
+    let mut had_error = false;
+    match repo_owner_projects(&RulesFiles {
+        repo_root: &repo_root,
+        files: &discover_rules_files(&repo_root),
+    }) {
+        Ok(projects) => {
+            let codeowners_output = sync_codeowners(&repo_root, &projects, &options.mode)?;
+            if !codeowners_output.is_empty() {
+                if !output.is_empty() {
+                    output.push('\n');
+                }
+                output.push_str(&codeowners_output);
+            }
+        }
+        Err(error) => {
+            // Writing it from a partial set would drop the entries of the
+            // directory that failed.
             if !output.is_empty() {
                 output.push('\n');
             }
-            output.push_str(&codeowners_output);
+            output.push_str("CODEOWNERS left as it is: ");
+            output.push_str(&error.to_string());
+            had_error = true;
         }
     }
 
@@ -91,7 +115,47 @@ fn sync_path(request: SyncRequest<'_>) -> Result<SyncResult> {
             std::slice::from_ref(&rules_file),
         );
     }
-    Ok(SyncResult::success(output))
+    Ok(SyncResult { output, had_error })
+}
+
+/// The `.rules.cue` files in the order a sync reads them: parents first, so
+/// an `exclude` is known before the files it covers.
+fn parents_first(files: &[PathBuf]) -> Vec<&PathBuf> {
+    let mut ordered: Vec<&PathBuf> = files.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.components()
+            .count()
+            .cmp(&b.components().count())
+            .then_with(|| a.cmp(b))
+    });
+    ordered
+}
+
+/// The CODEOWNERS entries of every directory of the repository that is not
+/// excluded, read without touching any other generated file.
+///
+/// # Errors
+///
+/// Fails when a `.rules.cue` file cannot be evaluated: the entries of that
+/// directory are unknown, so no complete CODEOWNERS can be built.
+fn repo_owner_projects(rules: &RulesFiles<'_>) -> Result<Vec<ProjectOwners>> {
+    let RulesFiles { repo_root, files } = *rules;
+    let mut projects = Vec::new();
+    let mut excluded: Vec<PathBuf> = Vec::new();
+    for rules_file in parents_first(files) {
+        let Some(directory) = rules_file.parent() else {
+            continue;
+        };
+        if excluded.iter().any(|dir| directory.starts_with(dir)) {
+            continue;
+        }
+        let config = crate::providers::evaluate_rules_file(rules_file)?;
+        excluded.extend(excluded_directories(directory, &config)?);
+        if let Some(project) = build_project_owners(directory, repo_root, &config) {
+            projects.push(project);
+        }
+    }
+    Ok(projects)
 }
 
 fn sync_workspace(request: SyncRequest<'_>) -> Result<SyncResult> {
@@ -274,16 +338,8 @@ fn sync_rules_files(
     let mut had_error = false;
     let mut owner_projects = Vec::new();
 
-    // Parents first, so an `exclude` is known before the files it covers.
-    let mut ordered: Vec<&PathBuf> = files.iter().collect();
-    ordered.sort_by(|a, b| {
-        a.components()
-            .count()
-            .cmp(&b.components().count())
-            .then_with(|| a.cmp(b))
-    });
     let mut excluded: Vec<PathBuf> = Vec::new();
-    for rules_file in ordered {
+    for rules_file in parents_first(files) {
         let directory = match rules_file.parent() {
             Some(d) => d.to_path_buf(),
             None => continue,

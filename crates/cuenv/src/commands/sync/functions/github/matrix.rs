@@ -39,6 +39,7 @@ pub(super) fn emit_matrix_workflow(
 ) -> Result<Vec<(String, String)>> {
     use cuenv_github::workflow::schema::Workflow;
 
+    implementation::reject_job_id_collisions(pipeline_name, ctx)?;
     let ir = ctx.to_ir(pipeline_name);
     let emitter = ctx.github_emitter();
     let workflow_name = emitter.workflow_display_name(&ir);
@@ -246,6 +247,11 @@ fn build_pipeline_jobs(request: &PipelineJobsRequest<'_>) -> Result<BuiltPipelin
                     );
 
                     for (id, job) in expanded_jobs {
+                        if jobs.contains_key(&id) {
+                            return Err(cuenv_core::Error::configuration(format!(
+                                "matrix task {task_name} expands into the job '{id}', which is the id of another job of the pipeline; rename one of the tasks"
+                            )));
+                        }
                         matrix_variants
                             .entry(job_id.clone())
                             .or_default()

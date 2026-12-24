@@ -608,7 +608,7 @@ fn generate_workflow(request: &WorkflowRequest<'_>) -> Result<(String, String)> 
     let github_config = config
         .ci
         .get_or_insert_with(CI::default)
-        .github_config_for_pipeline(pipeline_name);
+        .github_config_for_pipeline(pipeline_name)?;
 
     let options = CompilerOptions {
         pipeline_name: Some(pipeline_name.to_string()),

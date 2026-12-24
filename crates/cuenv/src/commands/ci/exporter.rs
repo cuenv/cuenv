@@ -59,6 +59,10 @@ pub async fn execute_export(args: &CiArgs, format: ExportFormat) -> Result<()> {
         projects.push((project_path, config));
     }
 
+    // The module's projects come out of a map: sort them so the same module
+    // always exports the same pipeline.
+    projects.sort_by(|(left, _), (right, _)| left.cmp(right));
+
     // Filter projects by path if specified (and not the default ".")
     let projects: Vec<(PathBuf, Project)> = if args.path == "." {
         projects
@@ -74,6 +78,9 @@ pub async fn execute_export(args: &CiArgs, format: ExportFormat) -> Result<()> {
 
     let pipeline_name = args.pipeline_name();
     let buildkite_ref = BuildkiteRef::detect(context, |name| std::env::var(name).ok());
+
+    // An empty export must not hide a format that cannot be produced at all.
+    require_supported_format(format)?;
 
     // Collect all tasks for export. A project's file references bind among
     // what that project imports, read from its instance in the module.
@@ -107,7 +114,9 @@ pub async fn execute_export(args: &CiArgs, format: ExportFormat) -> Result<()> {
             environment: collected.environment,
             requires_onepassword: false,
             project_name: None,
-            project_path: None,
+            // The projects below `--path`: the exported command runs the
+            // same selection, not every project of the module.
+            project_path: (args.path != ".").then(|| args.path.clone()),
             trigger: None,
             concurrency: None,
             gate: None,
@@ -244,7 +253,7 @@ fn collect_tasks_for_export<'project>(
 
     let pipeline_name = pipeline.name;
     let mut all_ir_tasks = Vec::new();
-    let mut pipeline_environment: Option<String> = None;
+    let mut pipeline_environment: Option<(PathBuf, Option<String>)> = None;
     let mut compiled_runtimes = Vec::new();
     let mut buildkite_cache = None::<BuildkiteCache<'_>>;
 
@@ -257,7 +266,23 @@ fn collect_tasks_for_export<'project>(
             continue;
         };
 
-        pipeline_environment.clone_from(&ci_pipeline.environment);
+        // One exported command runs every project's tasks in one environment.
+        match &pipeline_environment {
+            Some((first_project, first)) if *first != ci_pipeline.environment => {
+                return Err(cuenv_core::Error::configuration(format!(
+                    "pipeline '{pipeline_name}' uses environment {} in {} and {} in {}; export one project at a time with --path",
+                    describe_environment(first.as_deref()),
+                    first_project.display(),
+                    describe_environment(ci_pipeline.environment.as_deref()),
+                    project_path.display(),
+                )));
+            }
+            Some(_) => {}
+            None => {
+                pipeline_environment =
+                    Some((project_path.clone(), ci_pipeline.environment.clone()));
+            }
+        }
 
         // Extract task names from pipeline for logging
         let pipeline_task_names: Vec<String> = ci_pipeline
@@ -321,9 +346,24 @@ fn collect_tasks_for_export<'project>(
     Ok(CollectedTasks {
         tasks: all_ir_tasks,
         runtimes: compiled_runtimes,
-        environment: pipeline_environment,
+        environment: pipeline_environment.and_then(|(_, environment)| environment),
         buildkite_cache: buildkite_cache.unwrap_or_default(),
     })
+}
+
+fn describe_environment(environment: Option<&str>) -> String {
+    environment.map_or_else(|| "none".to_string(), |name| format!("'{name}'"))
+}
+
+/// Refuse a format that has no emitter, whether or not there is anything to emit.
+fn require_supported_format(format: ExportFormat) -> Result<()> {
+    match format {
+        ExportFormat::Buildkite | ExportFormat::GithubActions => Ok(()),
+        ExportFormat::Gitlab => emit_gitlab(&IntermediateRepresentation::new("export")).map(drop),
+        ExportFormat::Circleci => {
+            emit_circleci(&IntermediateRepresentation::new("export")).map(drop)
+        }
+    }
 }
 
 /// Emit pipeline using the appropriate emitter.
@@ -546,6 +586,52 @@ mod tests {
             "{yaml}"
         );
         assert!(!yaml.contains("secrets:"), "{yaml}");
+        Ok(())
+    }
+    #[test]
+    fn export_refuses_projects_that_disagree_on_the_environment()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let repo = tempfile::tempdir()?;
+        let project =
+            |name: &str, environment: &str| -> std::result::Result<Project, serde_json::Error> {
+                serde_json::from_value(serde_json::json!({
+                    "name": name,
+                    "tasks": { "build": { "command": "true" } },
+                    "ci": {
+                        "pipelines": {
+                            "default": {
+                                "tasks": [{ "_name": "build" }],
+                                "environment": environment,
+                                "derivePaths": false
+                            }
+                        }
+                    }
+                }))
+            };
+        let pipeline = ExportPipeline {
+            name: "default",
+            module_root: repo.path(),
+            buildkite_ref: None,
+        };
+        let same = vec![
+            (repo.path().join("a"), project("a", "production")?),
+            (repo.path().join("b"), project("b", "production")?),
+        ];
+        let collected = collect_tasks_for_export(&same, pipeline)?;
+        assert_eq!(collected.environment.as_deref(), Some("production"));
+
+        let different = vec![
+            (repo.path().join("a"), project("a", "production")?),
+            (repo.path().join("b"), project("b", "staging")?),
+        ];
+        let message = collect_tasks_for_export(&different, pipeline)
+            .err()
+            .map(|error| error.to_string())
+            .ok_or("projects with different environments were exported together")?;
+        assert!(
+            message.contains("'production'") && message.contains("'staging'"),
+            "{message}"
+        );
         Ok(())
     }
 }

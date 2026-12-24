@@ -118,7 +118,7 @@ pub(in crate::commands::sync::functions) fn generate_workflows(
             {
                 continue;
             }
-            let github_config = ci.github_config_for_pipeline(pipeline_name);
+            let github_config = ci.github_config_for_pipeline(pipeline_name)?;
             hestia_enabled |= github_config.hestia.is_some();
             validate_workflow_file(pipeline_name, github_config.file.as_deref())?;
             let workflows = generate_github_workflow_for_project(WorkflowRequest {
@@ -135,6 +135,10 @@ pub(in crate::commands::sync::functions) fn generate_workflows(
         all_workflows.extend(infrastructure::generate_workflows(project, package)?);
         stale_workflows.extend(infrastructure::stale_workflows(project, package)?);
     }
+
+    // The cache GC workflow is one file for the whole repository, so a project
+    // that does not use Hestia must not remove it while another project does.
+    hestia_enabled |= other_projects.iter().any(uses_hestia);
 
     if hestia_enabled {
         let workflow = cuenv_github::workflow::build_hestia_gc_workflow();
@@ -157,6 +161,42 @@ pub(in crate::commands::sync::functions) fn generate_workflows(
         workflows: all_workflows,
         stale: stale_workflows,
     })
+}
+
+/// Whether a project of the module may use Hestia cache GC in a GitHub
+/// pipeline. A project whose GitHub configuration cannot be decoded counts as
+/// a user: the sync of that project reports the error, and the shared workflow
+/// must not disappear because of it.
+fn uses_hestia(project: &ProjectInfo) -> bool {
+    let Some(ci) = &project.config.ci else {
+        return false;
+    };
+    ci.pipelines.keys().any(|pipeline_name| {
+        ci.providers_for_pipeline(pipeline_name)
+            .iter()
+            .any(|provider| provider == "github")
+            && ci
+                .github_config_for_pipeline(pipeline_name)
+                .map_or(true, |config| config.hestia.is_some())
+    })
+}
+
+/// Whether a scoped sync must read the rest of the module to decide about
+/// workflows several projects share.
+///
+/// The Hestia cache GC workflow is one file for the repository. A scoped sync
+/// of a project that does not use Hestia would remove it, so while the file
+/// exists the other projects are read first; nothing else is read when the
+/// file is absent or the project itself uses Hestia.
+pub(in crate::commands::sync::functions) fn shared_workflow_needs_module(
+    repo_root: &Path,
+    projects: &[ProjectInfo],
+) -> bool {
+    !projects.iter().any(uses_hestia)
+        && repo_root
+            .join(".github/workflows")
+            .join(cuenv_github::workflow::HESTIA_GC_WORKFLOW_FILENAME)
+            .exists()
 }
 
 /// Workflow files cuenv wrote that no pipeline generates any more, such as
@@ -509,6 +549,39 @@ fn generate_github_workflow_for_project(
     }
 }
 
+/// Refuse two tasks whose names become one job id.
+///
+/// A job id replaces `.` and spaces in the task name with `-`, so `qa.test`
+/// and `qa-test` would be one job: the later one replaces the earlier and the
+/// workflow quietly runs only one of them, while a gate that names both still
+/// passes. The tasks that are steps of a job do not get an id of their own;
+/// the job does.
+pub(super) fn reject_job_id_collisions(pipeline_name: &str, ctx: &PipelineContext) -> Result<()> {
+    let names = ctx
+        .regular_tasks()
+        .into_iter()
+        .filter(|task| ctx.batch_of(&task.id).is_none())
+        .map(|task| task.id.as_str())
+        .chain(ctx.batches.iter().map(|batch| batch.name.as_str()))
+        .chain(ctx.pipeline_tasks.iter().map(|task| task.task_name()));
+    let mut owners: BTreeMap<String, &str> = BTreeMap::new();
+    for name in names {
+        let id = batch::job_id(name);
+        match owners.get(&id) {
+            Some(first) if *first != name => {
+                return Err(cuenv_core::Error::configuration(format!(
+                    "pipeline '{pipeline_name}' has tasks '{first}' and '{name}', which would both become the job '{id}'; rename one of them"
+                )));
+            }
+            Some(_) => {}
+            None => {
+                owners.insert(id, name);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Refuse `provider.github.if` on a pipeline whose workflow has a job per task.
 ///
 /// The condition is the job-level `if` of a thin pipeline's single job. A
@@ -672,7 +745,7 @@ fn build_project_pipeline_context(request: WorkflowRequest<'_>) -> Result<Pipeli
         is_release,
         cuenv_source,
         mode: pipeline.mode,
-        github_config: ci.github_config_for_pipeline(pipeline_name),
+        github_config: ci.github_config_for_pipeline(pipeline_name)?,
         trigger,
         concurrency: pipeline.concurrency.clone(),
         gate: pipeline.gate.clone(),
@@ -904,6 +977,7 @@ pub(super) fn emit_standard_workflow(
     use cuenv_github::workflow::schema::Workflow;
     use indexmap::IndexMap;
 
+    reject_job_id_collisions(pipeline_name, ctx)?;
     let ir = ctx.to_ir(pipeline_name);
     let emitter = ctx.github_emitter();
     let workflow_name = emitter.workflow_display_name(&ir);

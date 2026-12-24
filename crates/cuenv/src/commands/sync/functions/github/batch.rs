@@ -45,7 +45,7 @@ impl ResolvedBatch {
     }
 }
 
-fn job_id(name: &str) -> String {
+pub(super) fn job_id(name: &str) -> String {
     name.replace(['.', ' '], "-")
 }
 

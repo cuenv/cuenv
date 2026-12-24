@@ -9,4 +9,5 @@ mod matrix;
 pub(super) use implementation::has_matrix_tasks;
 pub(super) use implementation::{
     GithubSyncRequest, WorkflowsRequest, execute_sync_github, leftover_workflows,
+    shared_workflow_needs_module,
 };

@@ -186,7 +186,11 @@ pub async fn execute_sync_ci(
         projects.into_iter().partition(is_target);
     // A dependency on a task of another project is followed into that
     // project, so every project of the module is read, once, when one does.
-    if target_projects.iter().any(depends_on_another_project) {
+    // A workflow several projects share is only removed once none of them
+    // needs it, so a project that does not use it reads the others first.
+    if target_projects.iter().any(depends_on_another_project)
+        || super::github::shared_workflow_needs_module(&repo_root, &target_projects)
+    {
         let module = executor.discover_all_modules(&target_path)?;
         other_projects = ProjectInfo::collect_from_module(&module)?
             .into_iter()
