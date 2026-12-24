@@ -711,10 +711,9 @@ mod tests {
         let temp = TempDir::new().unwrap();
         fs::create_dir_all(temp.path().join("cue.mod")).unwrap();
         let module = |text: &str| {
-            let language = "language: version: \"v0.18.0\"\n";
             fs::write(
                 temp.path().join("cue.mod/module.cue"),
-                format!("{language}{text}"),
+                format!("language: version: \"v0.18.0\"\n{text}"),
             )
             .unwrap();
         };

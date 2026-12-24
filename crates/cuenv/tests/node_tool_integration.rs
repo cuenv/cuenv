@@ -5,7 +5,8 @@
 //! - seeding a fake extracted prefix into the tool cache
 //! - asserting `cuenv exec` activates that prefix correctly
 
-use cuenv_core::lockfile::{LockedTool, Lockfile};
+use cuenv_core::lockfile::{LockedTool, LockedToolPlatform, Lockfile};
+use cuenv_tool_runtime::{Platform, ProducedFile, ToolCacheEntry, ToolCacheKey};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -147,30 +148,35 @@ enum Corepack {
     Omit,
 }
 
-/// Lay out a fetched Node the way a download of the locked source would, and
-/// record it, so the run finds it in the cache. `repo` is the project's root
-/// and the home directory it runs with.
-fn seed_node_prefix(repo: (&Path, &Path), version: &str, corepack: Corepack) -> TestResult {
-    let (root, home) = repo;
-    let lockfile = load_lockfile(root)?;
-    let locked = locked_node(&lockfile)?
-        .current_platform()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "node should lock this platform"))?;
-    let source = locked.to_tool_source().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "node source should be readable")
-    })?;
-    let platform = cuenv_core::lockfile::current_platform();
+/// Leave in the tool cache what a fetch of `node` leaves there: the whole
+/// extracted prefix in the cache entry of the locked source, with the
+/// primary binary recorded. Nothing less is trusted as a cache hit.
+fn seed_node_prefix(home: &Path, node: &LockedTool, corepack: Corepack) -> TestResult {
+    let platform = Platform::current().to_string();
+    let source = node
+        .platforms
+        .get(&platform)
+        .and_then(LockedToolPlatform::to_tool_source)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("node tool should lock {platform}"),
+            )
+        })?;
+    let version = &node.version;
+
     for cache_root in cache_roots(home) {
-        let entry = cuenv_tool_runtime::ToolCacheEntry::new(&cuenv_tool_runtime::ToolCacheKey {
+        let entry = ToolCacheEntry::new(&ToolCacheKey {
             cache_root: &cache_root.join("cuenv/tools"),
             name: "node",
             version,
             platform: &platform,
             source: &source,
         });
-        let prefix = entry.dir().to_path_buf();
+        let prefix = entry.dir();
+        let node_binary = prefix.join("bin/node");
         write_executable(
-            &prefix.join("bin/node"),
+            &node_binary,
             &format!("#!/bin/sh\necho v{version}-cuenv-fixture\n"),
         )?;
         write_executable(
@@ -199,19 +205,13 @@ fn seed_node_prefix(repo: (&Path, &Path), version: &str, corepack: Corepack) -> 
             b"#define NODE_FIXTURE 1\n",
         )?;
 
-        let mut recorded = vec![prefix.join("bin/node"), prefix.join("bin/npm")];
-        recorded.push(prefix.join("bin/npx"));
-        if matches!(corepack, Corepack::Include) {
-            recorded.push(prefix.join("bin/corepack"));
-        }
-        let files: Vec<_> = recorded
-            .iter()
-            .map(|path| cuenv_tool_runtime::ProducedFile {
-                path,
+        entry.commit(
+            &[ProducedFile {
+                path: &node_binary,
                 executable: true,
-            })
-            .collect();
-        entry.commit(&files, None)?;
+            }],
+            None,
+        )?;
     }
 
     Ok(())
@@ -315,7 +315,8 @@ fn exec_activates_node_24_lts_prefix_with_corepack() -> TestResult {
     let output = run_cuenv(&root, &home, &["sync", "lock"])?;
     assert!(output.success, "sync lock failed: {}", output.stderr);
 
-    seed_node_prefix((&root, &home), "24.14.0", Corepack::Include)?;
+    let lockfile = load_lockfile(&root)?;
+    seed_node_prefix(&home, locked_node(&lockfile)?, Corepack::Include)?;
 
     let output = run_cuenv(&root, &home, &["exec", "--", "node", "--version"])?;
     assert!(output.success, "node exec failed: {}", output.stderr);
@@ -351,7 +352,8 @@ fn exec_activates_node_25_prefix_without_corepack() -> TestResult {
     let output = run_cuenv(&root, &home, &["sync", "lock"])?;
     assert!(output.success, "sync lock failed: {}", output.stderr);
 
-    seed_node_prefix((&root, &home), "25.8.1", Corepack::Omit)?;
+    let lockfile = load_lockfile(&root)?;
+    seed_node_prefix(&home, locked_node(&lockfile)?, Corepack::Omit)?;
 
     let output = run_cuenv(&root, &home, &["exec", "--", "node", "--version"])?;
     assert!(output.success, "node exec failed: {}", output.stderr);
