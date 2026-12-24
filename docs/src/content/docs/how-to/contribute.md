@@ -163,6 +163,10 @@ Tartan pushes every branch and tag on to GitHub. A pull request opened on
 GitHub is landed through Tartan. The settings are in `tartan.cue` at the root of
 the repository.
 
+Tartan runs the `tartan` pipeline of `env.cue` for every branch: the whole
+`nix flake check`, built from source, because its machines don't reach the binary
+cache.
+
 ### Coding Standards
 
 #### Rust Code Style

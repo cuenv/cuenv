@@ -295,6 +295,13 @@ schema.#Project & {
 				tasks: [_t.checks]
 			}
 
+			// Every flake check, on Tartan, for every branch: pull requests land there.
+			// Its machines don't reach the binary cache, so they build from source.
+			tartan: {
+				providers: ["tartan"]
+				tasks: [_t."flake-check"]
+			}
+
 			// `checks.audit` audits against the RustSec database pinned in
 			// flake.lock, so it stays reproducible and never catches an advisory
 			// published after the pin. This pipeline audits against the live
