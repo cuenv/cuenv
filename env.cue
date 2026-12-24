@@ -284,14 +284,32 @@ schema.#Project & {
 				]
 			}
 
+			// Runs on GitHub and, as a native pipeline, on Tartan (code.rawkode.dev).
+			// The checks are listed one by one, not as the `checks` group, because
+			// the cuenv a Tartan runner starts is pinned and still fails a pipeline
+			// task that is a group ("No tasks to execute"). A check added to
+			// `checks` must be added here too.
 			ci: {
-				mode: "expanded"
+				mode:      "expanded"
+				providers: ["github", "tartan"]
 				when: {
 					branch:      "main"
 					pullRequest: true
 				}
 				provider: github: permissions: "id-token": "write"
-				tasks: [_t.checks]
+				tasks: [
+					_t.checks.audit,
+					_t.checks.bdd,
+					_t.checks.clippy,
+					_t.checks.cuetty,
+					_t.checks.deny,
+					_t.checks.doctest,
+					_t.checks.fmt,
+					_t.checks."infrastructure-e2e",
+					_t.checks.nextest,
+					_t.checks.quint,
+					_t.checks.release,
+				]
 			}
 
 			// `checks.audit` audits against the RustSec database pinned in
