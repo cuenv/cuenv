@@ -384,7 +384,12 @@ esac
             "gave up after {:?}",
             started.elapsed()
         );
+        // The runtime reaps the killed child in the background, so allow it a moment.
         let pid = fs::read_to_string(&pid_path).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while process_is_running(pid.trim()) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         assert!(
             !process_is_running(pid.trim()),
             "the op process {} was left running",
