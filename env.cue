@@ -347,7 +347,7 @@ schema.#Project & {
 					manual: true
 				}
 				provider: github: runner: "namespace-profile-cuenv-linux-arm64"
-				tasks: [_t.arm.cuenv]
+				tasks: [_t.arm.cuenv, _t.arm.nextest]
 			}
 
 			// Runs the release binary builds and publishes nothing:
@@ -640,6 +640,12 @@ schema.#Project & {
 			cuenv: #nixBuild & {
 				_system: "aarch64-linux"
 				_checks: ["cuenv"]
+			}
+
+			// TEMPORARY: the workspace test suite on ARM, to measure it.
+			nextest: #nixBuild & {
+				_system: "aarch64-linux"
+				_checks: ["cuenv-nextest"]
 			}
 		}
 
