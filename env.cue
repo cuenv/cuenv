@@ -555,12 +555,20 @@ schema.#Project & {
 				args:    ["scripts/check-schema-compat.sh"]
 				inputs: [
 					"scripts/check-schema-compat.sh",
+					"*.cue",
 					"cue.mod/**",
 					"schema/**",
 					"contrib/**",
 					"examples/**",
+					"infrastructure/**",
 					"docs/src/showcase/**",
 					"tests/schema-compat/**",
+					// The script runs `cuenv sync scripts` and compares against the
+					// published module, so a change to the evaluator or the release
+					// backend that selects its files must not hit a stale cache.
+					"Cargo.toml",
+					"Cargo.lock",
+					"crates/**",
 				]
 			}
 		}
