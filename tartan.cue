@@ -17,7 +17,7 @@ extensions: "pulls.tartan.rawkode.academy": {
 // has commits this one lacks, the copy is refused and reported, never overwritten. The deploy key
 // is in the repository's Settings. It goes by the name "github", so keep that.
 extensions: "mirrors.tartan.rawkode.academy": {
-	version: "0.1.0"
+	version: "0.2.0"
 	settings: mirrors: github: {
 		url:  "git@github.com:cuenv/cuenv.git"
 		push: "fast-forward"
