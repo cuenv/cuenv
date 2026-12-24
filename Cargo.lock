@@ -1678,6 +1678,7 @@ dependencies = [
  "cuenv-tool-runtime",
  "cuenv-tools-github",
  "cuenv-tools-nix",
+ "cuenv-tools-oci",
  "cuenv-tools-rustup",
  "cuenv-tools-url",
  "cuenv-vcs",
