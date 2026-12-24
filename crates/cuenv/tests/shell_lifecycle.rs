@@ -420,6 +420,33 @@ cuenv shell refresh || exit 8
 }
 
 #[test]
+fn a_revoked_approval_takes_the_loaded_variables_with_it() -> TestResult {
+    for shell in ["bash", "zsh"] {
+        let fixture = Fixture::new()?;
+        write_input_hook(&fixture.project)?;
+        let executable = interpreter(shell)?;
+        let script = r#"
+export OLD=ambient BASE_PATH="$PATH"
+"$TEST_CUENV" allow --yes || exit 1
+source <("$TEST_CUENV" shell init "$TEST_KIND") || exit 2
+cuenv shell refresh || exit 10
+cuenv env status --wait --timeout 30 --output short || exit 3
+cuenv shell refresh || exit 4
+[ "$PATH" = "/cuenv-one:$BASE_PATH" ] && [ "$OLD" = first ] || exit 5
+"$TEST_CUENV" deny || exit 6
+cuenv shell refresh || exit 7
+[ "$PATH" = "$BASE_PATH" ] && [ "$OLD" = ambient ] || exit 8
+"#;
+        let output = fixture.command(
+            executable.to_str().ok_or("shell path is not UTF-8")?,
+            script,
+        )?;
+        fixture.assert_success(&output);
+    }
+    Ok(())
+}
+
+#[test]
 fn shell_helpers_do_not_call_user_printf_eval_or_source_functions() -> TestResult {
     for shell in ["bash", "zsh", "fish"] {
         let fixture = Fixture::new()?;

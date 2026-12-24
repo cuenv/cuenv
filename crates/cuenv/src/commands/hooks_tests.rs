@@ -195,3 +195,51 @@ async fn test_execute_env_load_package_mismatch_message() {
         .unwrap();
     assert!(output.contains("uses package 'other'"));
 }
+
+#[test]
+fn the_allow_preview_shows_every_kind_of_hook_the_grant_covers() {
+    use cuenv_core::manifest::Project;
+    use cuenv_hooks::{Hook, Hooks};
+    use std::collections::HashMap;
+
+    let hook = |command: &str| Hook {
+        order: 100,
+        propagate: false,
+        command: command.to_string(),
+        args: vec!["--flag".to_string()],
+        dir: Some("sub".to_string()),
+        inputs: vec!["input.txt".to_string()],
+        source: Some(true),
+    };
+    let config = Project {
+        hooks: Some(Hooks {
+            on_enter: None,
+            on_exit: Some(HashMap::from([(
+                "bye".to_string(),
+                hook("on-exit-command"),
+            )])),
+            pre_push: Some(HashMap::from([(
+                "gate".to_string(),
+                hook("pre-push-command"),
+            )])),
+        }),
+        name: "test".to_string(),
+        ..Project::default()
+    };
+
+    // Only non-enter hooks: the preview must not come back empty, or the
+    // prompt is skipped and a grant is recorded for commands nobody saw.
+    let preview = super::approval_preview(&config).join("\n");
+    for expected in [
+        "onExit bye: on-exit-command",
+        "prePush gate: pre-push-command",
+        "Directory: sub",
+        "evaluated as a shell script",
+        "input.txt",
+    ] {
+        assert!(
+            preview.contains(expected),
+            "{expected} missing from:\n{preview}"
+        );
+    }
+}

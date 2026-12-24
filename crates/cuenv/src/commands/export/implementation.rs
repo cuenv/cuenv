@@ -232,8 +232,11 @@ pub async fn execute_export(
     debug!("Evaluating CUE for {}", directory.display());
     let config: Project = evaluate_project(&directory, package, executor)?;
 
-    if let Some(output) = render_approval_required(&directory, &config, shell).await? {
-        return Ok(output);
+    if let Some(notice) = render_approval_required(&directory, &config, shell).await? {
+        // A grant that is gone (denied, or the hooks changed) must take the
+        // variables it let this shell load with it: the notice alone would
+        // leave them in the parent shell while saying approval is required.
+        return Ok(format!("{}{notice}", restore_loaded_environment()?));
     }
 
     let hooks = config.on_enter_hooks();
@@ -727,6 +730,18 @@ pub(in crate::commands) fn preflight_shell_transition(
         "__cuenv_unload '{}' {retry}\n",
         state.token()?
     )))
+}
+
+/// The command that gives back what this shell loaded, or nothing when it
+/// loaded nothing.
+fn restore_loaded_environment() -> Result<String> {
+    let Some(state) = shell_state()? else {
+        return Ok(String::new());
+    };
+    if std::env::var("CUENV_SHELL_INTEGRATION").as_deref() != Ok("1") {
+        return Ok(String::new());
+    }
+    Ok(format!("__cuenv_unload '{}' 0\n", state.token()?))
 }
 
 #[derive(Clone, Copy)]
