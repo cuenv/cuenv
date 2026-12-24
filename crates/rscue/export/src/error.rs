@@ -163,6 +163,15 @@ impl<'a> PathNode<'a> {
         }
     }
 
+    /// The field label this node names, when it is a field.
+    #[inline]
+    pub(crate) const fn field_label(&self) -> Option<&'a str> {
+        match self.segment {
+            PathSegment::Field(name) => Some(name),
+            PathSegment::Index(_) => None,
+        }
+    }
+
     #[inline]
     pub(crate) const fn index(parent: Option<&'a Self>, idx: usize) -> Self {
         Self {

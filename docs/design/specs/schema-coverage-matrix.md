@@ -132,9 +132,11 @@ its references (`crates/cuenv/tests/superseded_disjunct_evaluation.rs`).
 `#TaskNode` unions; strings and output references fail evaluation
 at the entry. Regression coverage in `schema_project_base_tests.rs` includes
 deep chains for each node kind, a dependency diamond, pipelines declared before
-their tasks, and the dependsOn, pipeline and rebuild rejections. Export still
-expands full dependency subtrees, so heavy fan-in is a separate performance
-limit. The bridge also extracts unambiguous task references from schema
+their tasks, and the dependsOn, pipeline and rebuild rejections. cuenv's own
+export writes a `dependsOn` entry that names a definition as its `cuenvRef`
+stamp only (the definition is exported where it is declared), and the source
+metadata follows, so a diamond of 20 layers evaluates in 0.2 seconds;
+inline `dependsOn` tasks are written whole. The bridge also extracts unambiguous task references from schema
 conjunctions, including reusable hidden definitions; it does not infer a target
 for an ambiguous conjunction. See [the evaluation measurements](cue-recursive-sharing.md).
 

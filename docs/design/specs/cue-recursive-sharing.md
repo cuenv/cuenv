@@ -254,8 +254,17 @@ check declaration-order linearity and fail without the changes.
 overlapping definitions, closedness errors, forward references and
 self-references. Its errors match those of the evaluator without the change.
 
-Export still writes every dependency's full subtree. Projects with heavy fan-in
-remain slower to export than to evaluate.
+Plain `cue export` still writes every dependency's full subtree, so a project
+with heavy fan-in is slower to export than to evaluate there. cuenv's own
+export (`cuenv-cuengine`, on rscue) writes a `dependsOn` entry that names a
+definition (`cuenvRef` with a `name`) as `{"cuenvRef": {...}}` only, because
+the definition is exported where it is declared and the entry's name and kind
+are all the loader reads. The source metadata describes the same shape: the
+position and reference of the stamp, nothing below it. The output and the
+metadata grow with the graph instead of with the paths through it. A diamond of
+20 layers (42 tasks, 80 edges) evaluates and plans in 0.2 seconds; before, 12
+layers took 15 seconds and 20 layers ran past the 60 second evaluation budget.
+An entry without a name (a task written inline) is written whole.
 
 ### Reproduction
 
