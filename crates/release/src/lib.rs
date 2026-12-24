@@ -81,6 +81,6 @@ pub use error::{Error, Result};
 pub use manifest::{CargoManifest, update_lockfile_versions};
 pub use notes::{ReleaseNotes, render_release_notes};
 pub use orchestrator::{OrchestratorConfig, ReleaseOrchestrator, ReleasePhase, ReleaseReport};
-pub use portable::{Violation, ensure_portable, portability_violations};
+pub use portable::{Violation, ensure_built_for, ensure_portable, portability_violations};
 pub use publish::{PublishPackage, PublishPlan};
 pub use version::{Version, VersionCalculator};

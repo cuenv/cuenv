@@ -134,7 +134,8 @@ mod imp {
         let mut artifacts = Vec::with_capacity(targets.len());
         for target in targets {
             let asset = format!("{binary}-{}", target.short_id());
-            let sha256 = checksum_asset(&client, &format!("{release_url}/{asset}")).await?;
+            let sha256 =
+                checksum_asset(&client, *target, &format!("{release_url}/{asset}")).await?;
             artifacts.push(PackagedArtifact {
                 target: *target,
                 archive_path: PathBuf::new(),
@@ -149,7 +150,11 @@ mod imp {
     /// Downloads the asset at `url`, refuses it unless it is portable, and
     /// returns its checksum. A formula must never point at a binary that only
     /// runs where it was built.
-    async fn checksum_asset(client: &reqwest::Client, url: &str) -> cuenv_core::Result<String> {
+    async fn checksum_asset(
+        client: &reqwest::Client,
+        target: Target,
+        url: &str,
+    ) -> cuenv_core::Result<String> {
         let fetch_error = |e: reqwest::Error| {
             cuenv_core::Error::configuration(format!("Failed to download {url}: {e}"))
         };
@@ -163,6 +168,8 @@ mod imp {
         while let Some(chunk) = response.chunk().await.map_err(fetch_error)? {
             bytes.extend_from_slice(&chunk);
         }
+        cuenv_release::ensure_built_for(&bytes, target, url)
+            .map_err(|e| cuenv_core::Error::configuration(e.to_string()))?;
         cuenv_release::ensure_portable(&bytes, url)
             .map_err(|e| cuenv_core::Error::configuration(e.to_string()))?;
         Ok(hex::encode(Sha256::digest(&bytes)))

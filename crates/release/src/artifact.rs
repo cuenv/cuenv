@@ -109,10 +109,15 @@ impl FromStr for Target {
             "linux-x64" => Ok(Self::LinuxX64),
             "linux-arm64" => Ok(Self::LinuxArm64),
             "darwin-arm64" => Ok(Self::DarwinArm64),
-            _ => Err(Error::artifact(
-                format!("Unknown target: {s}. Valid targets: linux-x64, linux-arm64, darwin-arm64"),
-                None,
-            )),
+            other => Self::from_rust_triple(other).ok_or_else(|| {
+                Error::artifact(
+                    format!(
+                        "Unknown target: {s}. Valid targets: linux-x64, linux-arm64, darwin-arm64 \
+                         (or x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin)"
+                    ),
+                    None,
+                )
+            }),
         }
     }
 }
@@ -379,6 +384,14 @@ mod tests {
         assert_eq!(Target::LinuxX64.short_id(), "linux-x64");
         assert_eq!(Target::LinuxArm64.short_id(), "linux-arm64");
         assert_eq!(Target::DarwinArm64.short_id(), "darwin-arm64");
+    }
+
+    #[test]
+    fn rust_triples_parse_as_targets() {
+        for target in Target::all() {
+            assert_eq!(Target::from_str(target.rust_triple()).unwrap(), *target);
+        }
+        assert!(Target::from_str("riscv64gc-unknown-linux-gnu").is_err());
     }
 
     #[test]
