@@ -39,6 +39,7 @@ impl HttpActionCache {
                     let mut response = self
                         .client
                         .request(Method::GET, url)
+                        .map_err(|e| (e, false))?
                         .send()
                         .await
                         .map_err(|e| {
@@ -143,6 +144,7 @@ impl HttpActionCache {
                     let response = self
                         .client
                         .request(Method::PUT, url)
+                        .map_err(|e| (e, false))?
                         .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
                         .body(encoded)
                         .send()

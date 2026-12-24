@@ -63,6 +63,7 @@ pub use cas::RemoteCas;
 pub use client::{Compressor, RemoteClient, ServerCapabilities};
 pub use config::{
     CredentialProvider, Credentials, KeepAlive, RemoteConfig, RemoteProtocol, TlsConfig,
+    display_endpoint,
 };
 pub use corruption::{CorruptBlobs, CorruptionAwareCas};
 pub use error::{Error, Result};

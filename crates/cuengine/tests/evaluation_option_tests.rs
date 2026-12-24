@@ -170,6 +170,45 @@ fn missing_concrete_path_fails_closed() -> TestResult {
 }
 
 #[test]
+fn concrete_if_present_path_checks_only_instances_that_have_it() -> TestResult {
+    let optional = |root: &Path| ModuleEvalOptions {
+        concrete_if_present_paths: vec!["filters".to_string()],
+        ..exact_options(root, &[])
+    };
+
+    // Absent: nothing to check, evaluation succeeds.
+    let absent = create_module(&[("values.cue", "config: size: 1")])?;
+    let result = cuengine::evaluate_module(absent.path(), PACKAGE, Some(&optional(absent.path())))?;
+    assert_eq!(result.instances["."]["config"]["size"], 1);
+
+    // Present and concrete: fine.
+    let concrete = create_module(&[("values.cue", "filters: deploy: exec: \"^deploy\"")])?;
+    let result =
+        cuengine::evaluate_module(concrete.path(), PACKAGE, Some(&optional(concrete.path())))?;
+    assert_eq!(
+        result.instances["."]["filters"]["deploy"]["exec"],
+        "^deploy"
+    );
+
+    // Present and incomplete: without the option it exports as null, with it
+    // the instance fails instead.
+    let incomplete = create_module(&[("values.cue", "filters: deploy: exec: =~\"^deploy\"")])?;
+    let root = incomplete.path();
+    let lenient = cuengine::evaluate_module(root, PACKAGE, Some(&exact_options(root, &[])))?;
+    assert!(lenient.instances["."]["filters"]["deploy"]["exec"].is_null());
+    let error = expect_error(cuengine::evaluate_module(
+        root,
+        PACKAGE,
+        Some(&optional(root)),
+    ))?;
+    assert!(
+        error.to_string().contains("filters.deploy.exec"),
+        "unexpected error: {error}"
+    );
+    Ok(())
+}
+
+#[test]
 fn malformed_concrete_path_is_a_configuration_error() -> TestResult {
     let module = create_module(&[("values.cue", "config: size: 1")])?;
     let root = module.path();

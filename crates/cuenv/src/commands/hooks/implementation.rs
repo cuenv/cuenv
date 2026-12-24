@@ -586,14 +586,11 @@ pub async fn execute_allow(path: &str, package: &str, options: AllowOptions<'_>)
 
     // If we need confirmation and yes flag is not set
     if confirmation == ApprovalConfirmation::Prompt {
-        let hooks = extract_hooks_from_config(&config);
-        if !hooks.is_empty() {
+        let preview = approval_preview(&config);
+        if !preview.is_empty() {
             cuenv_events::println_redacted("The following hooks will be allowed:");
-            for hook in &hooks {
-                cuenv_events::println_redacted(&format!("  - Command: {}", hook.command));
-                if !hook.args.is_empty() {
-                    cuenv_events::println_redacted(&format!("    Args: {:?}", hook.args));
-                }
+            for line in &preview {
+                cuenv_events::println_redacted(line);
             }
             cuenv_events::println_redacted("");
             cuenv_events::print_redacted("Do you want to allow this configuration? [y/N] ");
@@ -767,6 +764,39 @@ pub fn execute_shell_init(shell: crate::cli::ShellType) -> String {
 /// Extract hooks from the configuration JSON
 fn extract_hooks_from_config(config: &Project) -> Vec<Hook> {
     config.on_enter_hooks()
+}
+
+/// What `cuenv allow` shows before it records a grant: every hook the grant
+/// covers, of every kind (`onEnter`, `onExit`, `prePush`), with what decides
+/// how it runs. The approval hash covers all three kinds, so the prompt must
+/// show all three, or a grant can cover a command nobody was shown.
+fn approval_preview(config: &Project) -> Vec<String> {
+    let kinds = [
+        ("onEnter", config.on_enter_hooks_map()),
+        ("onExit", config.on_exit_hooks_map()),
+        ("prePush", config.pre_push_hooks_map()),
+    ];
+    let mut lines = Vec::new();
+    for (kind, hooks) in kinds {
+        let mut hooks: Vec<_> = hooks.into_iter().collect();
+        hooks.sort_by(|a, b| a.1.order.cmp(&b.1.order).then_with(|| a.0.cmp(&b.0)));
+        for (name, hook) in hooks {
+            lines.push(format!("  - {kind} {name}: {}", hook.command));
+            if !hook.args.is_empty() {
+                lines.push(format!("    Args: {:?}", hook.args));
+            }
+            if let Some(dir) = &hook.dir {
+                lines.push(format!("    Directory: {dir}"));
+            }
+            if hook.source == Some(true) {
+                lines.push("    Its output is evaluated as a shell script".to_string());
+            }
+            if !hook.inputs.is_empty() {
+                lines.push(format!("    Inputs: {:?}", hook.inputs));
+            }
+        }
+    }
+    lines
 }
 
 #[cfg(test)]

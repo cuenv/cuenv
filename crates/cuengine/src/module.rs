@@ -48,6 +48,13 @@ pub struct ModuleEvalOptions {
     /// configuration error. Paths not listed keep the lenient export.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub concrete_paths: Vec<String>,
+    /// CUE paths that must be fully concrete in every evaluated instance
+    /// that has them, with the same syntax and checks as `concrete_paths`.
+    /// An instance without the path is fine. Use this for optional data
+    /// whose incomplete value would otherwise export as null and be read as
+    /// "not applicable".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub concrete_if_present_paths: Vec<String>,
     /// What happens to a loaded instance that cannot be evaluated (load,
     /// build, `concrete_paths` or export failure).
     #[serde(default)]
@@ -389,6 +396,8 @@ pub struct AncestorInstance {
 ///   - `recursive`: Evaluate entire module tree (./...) or just current directory (.)
 ///   - `package_name`: Filter to specific package (takes precedence over legacy parameter)
 ///   - `concrete_paths`: CUE paths that must exist and be fully concrete
+///   - `concrete_if_present_paths`: CUE paths that must be fully concrete
+///     when an instance has them
 ///   - `instance_failures`: Skip failed instances (default) or fail the evaluation
 ///   - `package_scope`: The named package (default) or every package, keyed
 ///     as `"<directory>:<package>"`
@@ -696,6 +705,7 @@ pub fn evaluate_cue_package(dir_path: &Path, package_name: &str) -> Result<Strin
         package_name: None,
         target_dir: Some(directory_string.to_string()),
         concrete_paths: Vec::new(),
+        concrete_if_present_paths: Vec::new(),
         instance_failures: InstanceFailures::Fail,
         package_scope: PackageScope::Named,
         export_paths: Vec::new(),

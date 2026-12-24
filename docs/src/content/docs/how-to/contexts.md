@@ -44,7 +44,7 @@ itself:
 This differs from CUE's `=~`, which matches anywhere in the value. Escape a
 character you mean literally: `"g\\+\\+"` for `g++`. CUE's own constraint
 operators (`=~`, `!=`, `|` between values) cannot be used in a filter: they are
-not data, and `cue export` rejects them.
+not data, and `cue export` rejects them. cuenv rejects them as well: a filter that is not fully concrete fails evaluation instead of being read as a filter that matches everything.
 
 ## The facts
 

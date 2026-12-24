@@ -102,6 +102,17 @@ pub enum ActionEnvironment {
     },
 }
 
+/// The calling process's environment, as text.
+///
+/// An entry whose name or value is not valid Unicode is left out.
+/// `std::env::vars` panics on one, and a single such variable, however
+/// unrelated, would then abort every command that reads the environment and
+/// print its bytes in the panic message.
+pub fn process_vars() -> impl Iterator<Item = (String, String)> {
+    env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+}
+
 impl Environment {
     /// Create a new empty environment
     #[must_use]
@@ -200,7 +211,7 @@ impl Environment {
     /// CUE environment variables take precedence
     #[must_use]
     pub fn merge_with_system(&self) -> HashMap<String, String> {
-        let mut merged: HashMap<String, String> = env::vars().collect();
+        let mut merged: HashMap<String, String> = process_vars().collect();
 
         // Override with CUE environment variables
         for (key, value) in &self.vars {
@@ -276,7 +287,7 @@ impl Environment {
         }
 
         // Also include any LC_* variables (locale settings)
-        for (key, value) in env::vars() {
+        for (key, value) in process_vars() {
             if key.starts_with("LC_") {
                 merged.insert(key, value);
             }

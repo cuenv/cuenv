@@ -158,7 +158,9 @@ impl SecretRegistry {
     fn redact_cow<'text>(&self, input: &'text str) -> Cow<'text, str> {
         match self.matcher() {
             Matcher::Nothing => Cow::Borrowed(input),
-            Matcher::Unavailable => Cow::Borrowed(REDACTED_PLACEHOLDER),
+            // Owned, never borrowed: callers read `Cow::Owned` as "the text
+            // changed" and keep the original when they get a borrow back.
+            Matcher::Unavailable => Cow::Owned(REDACTED_PLACEHOLDER.to_owned()),
             Matcher::Ready(matcher) => replace_matches(&matcher, input),
         }
     }
@@ -536,6 +538,16 @@ mod tests {
         }
         assert!(registry.has_secrets(), "callers must still redact");
         assert_eq!(registry.secret_count(), 0);
+    }
+
+    #[test]
+    fn an_unavailable_matcher_reports_the_text_as_changed() {
+        let registry = poisoned_registry("poisoned-secret-AAAA");
+        // Callers that rewrite a value only when they are handed an owned
+        // string must see one, or the original text survives.
+        for text in ["the secret is poisoned-secret-AAAA", "nothing secret here"] {
+            assert!(matches!(registry.redact_cow(text), Cow::Owned(_)), "{text}");
+        }
     }
 
     #[test]

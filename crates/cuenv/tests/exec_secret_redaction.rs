@@ -133,3 +133,95 @@ fn exec_never_logs_a_resolved_secret_in_clear_text() -> TestResult {
     );
     Ok(())
 }
+
+/// Run `cuenv exec` for a command the project gives no secrets, with
+/// `environment` in the caller's environment.
+fn exec_printf(
+    repo: &TestRepo,
+    environment: &[(&str, &str)],
+    text: &str,
+) -> TestResult<(String, String, bool)> {
+    let mut command = clean_environment_command(CUENV_BIN);
+    command
+        .args([
+            "exec",
+            "--path",
+            "examples/redaction-repro",
+            "--package",
+            "examples",
+            "printf",
+            text,
+        ])
+        .current_dir(repo.root());
+    for (name, value) in environment {
+        command.env(name, value);
+    }
+    let output = command.output()?;
+    Ok((
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        output.status.success(),
+    ))
+}
+
+#[test]
+fn exec_redacts_every_resolver_credential_of_the_caller_from_output() -> TestResult {
+    let repo = TestRepo::new()?;
+    // None of these is one of the four names `exec` once checked for itself.
+    for name in [
+        "OP_CONNECT_TOKEN",
+        "INFISICAL_CLIENT_ID",
+        "INFISICAL_MACHINE_IDENTITY_ID",
+        "VAULT_TOKEN",
+        "CUENV_SECRET_SALT",
+    ] {
+        let marker = format!("exec-credential-marker-{name}");
+        let (stdout, stderr, success) = exec_printf(&repo, &[(name, &marker)], &marker)?;
+        assert!(success, "{name}: stdout={stdout}\nstderr={stderr}");
+        assert!(
+            !stdout.contains(&marker) && !stderr.contains(&marker),
+            "{name} must be redacted from output: stdout={stdout}\nstderr={stderr}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn exec_leaves_an_ordinary_value_visible() -> TestResult {
+    let repo = TestRepo::new()?;
+    let (stdout, stderr, success) = exec_printf(&repo, &[], "ordinary-exec-output")?;
+    assert!(success, "stdout={stdout}\nstderr={stderr}");
+    assert!(stdout.contains("ordinary-exec-output"), "{stdout}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_text_environment_value_neither_aborts_exec_nor_reaches_output() -> TestResult {
+    use std::os::unix::ffi::OsStrExt;
+
+    let repo = TestRepo::new()?;
+    let value = OsStr::from_bytes(b"not-a-real-value-489212\xff");
+    let output = clean_environment_command(CUENV_BIN)
+        .args([
+            "exec",
+            "--path",
+            "examples/redaction-repro",
+            "--package",
+            "examples",
+            "printf",
+            "exec-ok",
+        ])
+        .env("UNRELATED_NON_TEXT", value)
+        .current_dir(repo.root())
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stdout={stdout}\nstderr={stderr}");
+    assert!(stdout.contains("exec-ok"), "{stdout}");
+    assert!(
+        !stdout.contains("489212") && !stderr.contains("489212"),
+        "the value must not be printed: stdout={stdout}\nstderr={stderr}"
+    );
+    Ok(())
+}

@@ -74,6 +74,10 @@ fn evaluate_path_as(
         with_references: true,
         target_dir: Some(target_path.to_string_lossy().to_string()),
         concrete_paths,
+        // `contexts` are filters read as data: an incomplete value there
+        // (a CUE constraint instead of a string) would export as null,
+        // which a filter reads as "not applicable" and so matches.
+        concrete_if_present_paths: vec!["contexts".to_string()],
         export_paths,
         task_field: Some(TASK_FIELD.to_string()),
         instance_text,

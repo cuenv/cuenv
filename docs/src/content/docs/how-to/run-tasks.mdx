@@ -975,6 +975,8 @@ tasks: {
 }
 ```
 
+A capture never carries a registered secret: the pattern is matched against the output with every registered secret value already replaced by `[REDACTED]`, so a value that a task prints cannot reach an annotation or a CI summary.
+
 Captured values are not available as cross-task input refs (use `tasks.build.stdout` for whole-stream dependencies). Their primary surface is **CI pipeline annotations**: an annotation references the capture itself, and the resolved value appears in the GitHub job summary table.
 
 ```cue

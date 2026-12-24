@@ -434,8 +434,11 @@ impl<'plan> Evaluation<'plan> {
 
     fn export_instance(&mut self, key: &str, value: &EvaluatedValue, sources: &InMemorySourceMap) {
         let plan = self.plan;
-        for path in &plan.concrete {
+        let required = plan.concrete.iter().map(|path| (path, true));
+        let optional = plan.concrete_if_present.iter().map(|path| (path, false));
+        for (path, must_exist) in required.chain(optional) {
             let failure = match lookup(value, path) {
+                Lookup::Absent if !must_exist => None,
                 Lookup::Absent => Some(format!("{}: concrete path does not exist", path.text())),
                 Lookup::Found(field) => {
                     let errors = concreteness_errors(field, path.text());
