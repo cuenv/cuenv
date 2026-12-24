@@ -105,6 +105,20 @@ pub fn execute_migrate_env(options: &MigrateEnvOptions) -> Result<MigrateEnvOutc
     let instances = load_instances_of_module(&module_root, &options.package)?;
     let mut run = Run::new(&module_root, instances, &options.package)?;
     run.plan();
+    // A module in which no project was found has nothing to migrate: moving the
+    // dependency alone would break the project files this run never read.
+    if !run.instances.iter().any(Instance::is_project) {
+        run.problems
+            .entry("cue.mod/module.cue".to_string())
+            .or_default()
+            .push(Problem {
+                line: 0,
+                message: format!(
+                    "no project found in the CUE package `{package}`, so nothing was migrated and the dependency was left as it is; pass --package NAME if your project files use another package",
+                    package = options.package
+                ),
+            });
+    }
     let outcome = run.finish(options.dry_run, options.schema.as_deref())?;
     Ok(outcome)
 }

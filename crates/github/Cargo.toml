@@ -20,7 +20,7 @@ default = ["codeowners", "ci", "workflow", "release"]
 codeowners = ["dep:cuenv-codeowners"]
 ci = ["dep:cuenv-ci", "dep:octocrab", "dep:async-trait"]
 workflow = ["dep:cuenv-ci", "dep:serde_yaml", "dep:indexmap"]
-release = ["dep:cuenv-release", "dep:octocrab", "dep:async-trait", "dep:tokio", "dep:bytes"]
+release = ["dep:cuenv-release", "dep:octocrab", "dep:async-trait", "dep:tokio", "dep:bytes", "dep:sha2", "dep:hex"]
 
 [dependencies]
 cuenv-core = { workspace = true }
@@ -31,6 +31,8 @@ octocrab = { workspace = true, optional = true, features = ["rustls", "rustls-aw
 async-trait = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["fs"] }
 bytes = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true, optional = true }
@@ -40,3 +42,4 @@ tracing = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 temp-env = { workspace = true }
+tokio = { workspace = true }

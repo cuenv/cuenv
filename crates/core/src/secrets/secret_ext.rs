@@ -17,6 +17,17 @@ pub struct ExecResolver {
     pub args: Vec<String>,
 }
 
+/// What [`SecretExt::resolve_withheld`] needs besides the secret.
+#[derive(Debug, Clone, Copy)]
+pub struct ResolveWithheld<'a> {
+    /// The registry holding the resolvers.
+    pub registry: &'a SecretRegistry,
+    /// Reserved host variables the resolver's subprocesses do not receive.
+    pub withheld_env: &'a BTreeSet<String>,
+    /// What an error calls the secret: the variable that holds it.
+    pub name: &'a str,
+}
+
 /// Resolution extension methods for [`Secret`].
 ///
 /// The DTO lives in `cuenv-manifest`; resolution needs the registry wiring
@@ -47,13 +58,8 @@ pub trait SecretExt {
     ///
     /// # Errors
     /// Returns an error if resolution fails.
-    async fn resolve_withheld(
-        &self,
-        registry: &SecretRegistry,
-        withheld_env: &BTreeSet<String>,
-    ) -> Result<String> {
-        let _ = withheld_env;
-        self.resolve_with_registry(registry).await
+    async fn resolve_withheld(&self, request: ResolveWithheld<'_>) -> Result<String> {
+        self.resolve_with_registry(request.registry).await
     }
 }
 
@@ -80,23 +86,25 @@ impl SecretExt for Secret {
     }
 
     async fn resolve_with_registry(&self, registry: &SecretRegistry) -> Result<String> {
-        self.resolve_withheld(registry, &BTreeSet::new()).await
+        self.resolve_withheld(ResolveWithheld {
+            registry,
+            withheld_env: &BTreeSet::new(),
+            name: "secret",
+        })
+        .await
     }
 
-    async fn resolve_withheld(
-        &self,
-        registry: &SecretRegistry,
-        withheld_env: &BTreeSet<String>,
-    ) -> Result<String> {
+    async fn resolve_withheld(&self, request: ResolveWithheld<'_>) -> Result<String> {
         let spec = self.to_spec();
 
-        registry
+        request
+            .registry
             .resolve_with_options(
                 &self.resolver,
                 ResolveSecret {
-                    name: "secret",
+                    name: request.name,
                     spec: &spec,
-                    withheld_env,
+                    withheld_env: request.withheld_env,
                 },
             )
             .await

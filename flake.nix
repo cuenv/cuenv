@@ -328,14 +328,17 @@
         #
         # On Linux they link with Wild instead of rustc's default rust-lld.
         # `useWildLinker` puts Wild behind the stdenv's `ld`, and turning the
-        # default lld feature off stops rustc from asking for lld instead.
+        # default lld feature off stops rustc from asking for lld instead. Only
+        # x86-64 Linux has that default: on aarch64-linux rustc links through
+        # `cc` already, and refuses `-C linker-features=-lld` as unstable.
         # Wild links the same test binaries about twice as fast as lld, and the
         # check derivations link well over a hundred of them. Release builds
         # (thin LTO, static musl) and macOS keep their own linkers.
-        fastLinkerArgs = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        fastLinkerArgs = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux ({
           stdenv = p: pkgsUnstable.useWildLinker p.stdenv;
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
           CARGO_BUILD_RUSTFLAGS = "-C linker-features=-lld";
-        };
+        });
         ciBuildArgs = {
           CARGO_PROFILE = "ci";
           CARGO_PROFILE_CI_DEBUG = "0";
