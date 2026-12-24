@@ -151,15 +151,23 @@ fn parse_version(version: &str) -> Result<Version> {
     })
 }
 
+/// A schema version one major above the running CLI, whatever it is.
 #[cfg(test)]
-/// A module whose schema dependency is `version`.
+pub(crate) fn schema_version_above_cli() -> String {
+    let cli = parse_version(cli_version()).expect("the CLI version is semantic");
+    format!("v{}.0.0", cli.major + 1)
+}
+
+/// A module whose schema dependency is `version`, declared under its own major.
+#[cfg(test)]
 pub(crate) fn module_with_schema(version: &str) -> tempfile::TempDir {
+    let major = parse_version(version).expect("a semantic version").major;
     let root = tempfile::tempdir().expect("a temporary directory");
     std::fs::create_dir_all(root.path().join("cue.mod")).expect("cue.mod");
     std::fs::write(
             root.path().join("cue.mod/module.cue"),
             format!(
-                "module: \"example.test/mod\"\nlanguage: version: \"v0.18.0\"\ndeps: \"{CUENV_SCHEMA_MODULE}@v0\": v: \"{version}\"\n"
+                "module: \"example.test/mod\"\nlanguage: version: \"v0.18.0\"\ndeps: \"{CUENV_SCHEMA_MODULE}@v{major}\": v: \"{version}\"\n"
             ),
         )
         .expect("module.cue");
@@ -228,14 +236,70 @@ mod tests {
 
     #[test]
     fn a_module_that_needs_a_newer_cuenv_is_read_as_older_cli() {
-        let root = module_with_schema("v0.99.0");
+        let newer = schema_version_above_cli();
+        let root = module_with_schema(&newer);
 
         let version = read_schema_dependency_version(root.path()).expect("metadata");
 
-        assert_eq!(version.as_deref(), Some("v0.99.0"));
+        assert_eq!(version.as_deref(), Some(newer.as_str()));
         assert_eq!(
-            compare_versions("v0.99.0", cli_version()).expect("versions"),
+            compare_versions(&newer, cli_version()).expect("versions"),
             Ordering::Greater
+        );
+    }
+
+    /// The comparison holds on every side of a major boundary, so the same
+    /// tests keep their meaning when the CLI itself reaches 1.0.0.
+    #[test]
+    fn versions_order_across_the_one_point_zero_boundary() {
+        for (schema, cli, expected) in [
+            ("v0.99.0", "0.94.0", Ordering::Greater),
+            ("v0.94.0", "1.0.0-rc.1", Ordering::Less),
+            ("v1.0.0-rc.1", "1.0.0-rc.1", Ordering::Equal),
+            ("v1.0.0-rc.1", "1.0.0", Ordering::Less),
+            ("v1.0.0", "1.0.0", Ordering::Equal),
+            ("v1.1.0", "1.0.0", Ordering::Greater),
+            ("v0.94.0", "1.0.0", Ordering::Less),
+        ] {
+            assert_eq!(
+                compare_versions(schema, cli).expect("versions"),
+                expected,
+                "schema {schema} against CLI {cli}"
+            );
+        }
+    }
+
+    fn two_majors(default: &str) -> tempfile::TempDir {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        std::fs::create_dir_all(root.path().join("cue.mod")).expect("cue.mod");
+        let module = format!(
+            "module: \"example.test/mod\"\nlanguage: version: \"v0.18.0\"\ndeps: {{\n\t\"{CUENV_SCHEMA_MODULE}@v0\": {{\n\t\tv: \"v0.94.0\"\n\t}}\n\t\"{CUENV_SCHEMA_MODULE}@v1\": {{\n\t\tv: \"v1.2.0\"\n{default}\t}}\n}}\n"
+        );
+        std::fs::write(root.path().join("cue.mod/module.cue"), module).expect("module.cue");
+        root
+    }
+
+    /// With both majors declared, the one an unqualified import selects is
+    /// the one compared with the CLI: the `default`, in either key order.
+    #[test]
+    fn the_default_major_is_the_one_compared() {
+        let root = two_majors("\t\tdefault: true\n");
+        assert_eq!(
+            read_schema_dependency_version(root.path())
+                .expect("metadata")
+                .as_deref(),
+            Some("v1.2.0")
+        );
+    }
+
+    /// Two majors and no default are ambiguous. Evaluation reports that, so
+    /// the warning does not guess one of them.
+    #[test]
+    fn ambiguous_majors_name_no_version() {
+        let root = two_majors("");
+        assert_eq!(
+            read_schema_dependency_version(root.path()).expect("metadata"),
+            None
         );
     }
 }

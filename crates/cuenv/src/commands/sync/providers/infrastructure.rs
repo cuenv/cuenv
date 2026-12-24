@@ -561,7 +561,9 @@ mod tests {
 
     #[tokio::test]
     async fn sync_infrastructure_warns_when_the_cli_is_older_than_the_schema() {
-        let root = crate::commands::schema_compat::module_with_schema("v0.99.0");
+        let root = crate::commands::schema_compat::module_with_schema(
+            &crate::commands::schema_compat::schema_version_above_cli(),
+        );
         let module_root = root.path().to_path_buf();
         assert!(!crate::commands::schema_compat::has_warned_about(
             &module_root
@@ -578,7 +580,9 @@ mod tests {
 
     #[tokio::test]
     async fn automatic_sync_leaves_the_warning_to_the_command_that_evaluates() {
-        let root = crate::commands::schema_compat::module_with_schema("v0.99.1");
+        let root = crate::commands::schema_compat::module_with_schema(
+            &crate::commands::schema_compat::schema_version_above_cli(),
+        );
 
         run(root.path(), SyncMode::Write, ImportPins::Report)
             .await

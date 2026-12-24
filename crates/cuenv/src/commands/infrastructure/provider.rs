@@ -246,7 +246,9 @@ mod tests {
 
     #[tokio::test]
     async fn provider_add_warns_when_the_cli_is_older_than_the_schema() {
-        let root = crate::commands::schema_compat::module_with_schema("v0.99.2");
+        let root = crate::commands::schema_compat::module_with_schema(
+            &crate::commands::schema_compat::schema_version_above_cli(),
+        );
 
         // Names no version, so nothing is fetched; the warning comes first.
         let error = execute_provider(
