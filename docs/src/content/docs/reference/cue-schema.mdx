@@ -1033,7 +1033,9 @@ readiness: {
 }
 ```
 
-**Command probe** — exit 0 = ready:
+**Command probe** — exit 0 = ready. The command runs in the directory the
+service runs in (the project, or the service's `dir`), so a relative path names
+the same file to both:
 
 ```cue
 readiness: {

@@ -1,6 +1,6 @@
 //! Service process spawning, display, and shutdown mechanics.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cuenv_core::manifest::{Entrypoint, Service};
@@ -26,12 +26,17 @@ impl<'service_process> ServiceProcess<'service_process> {
         }
     }
 
-    pub(crate) async fn spawn(&self) -> crate::Result<Child> {
-        let (program, args) = self.resolve_command()?;
-        let working_dir = self.service.dir.as_ref().map_or_else(
+    /// The directory the service runs in: its `dir` under the project root.
+    pub(crate) fn working_dir(&self) -> PathBuf {
+        self.service.dir.as_ref().map_or_else(
             || self.project_root.to_path_buf(),
             |dir| self.project_root.join(dir),
-        );
+        )
+    }
+
+    pub(crate) async fn spawn(&self) -> crate::Result<Child> {
+        let (program, args) = self.resolve_command()?;
+        let working_dir = self.working_dir();
         let (program, args) = wrap_with_supervisor(program, args);
 
         let mut command = Command::new(&program);

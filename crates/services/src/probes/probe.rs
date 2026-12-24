@@ -133,11 +133,15 @@ pub fn build_probe_config(
 
 /// Create a probe runner and config from a service's readiness configuration.
 ///
+/// `working_dir` is the directory the service runs in: a command probe runs
+/// there too, so a relative path means the same file to both.
+///
 /// # Errors
 ///
 /// Returns an error if the readiness config is invalid.
 pub fn create_probe(
     readiness: &cuenv_core::manifest::Readiness,
+    working_dir: &std::path::Path,
 ) -> crate::Result<(Box<dyn ProbeRunner>, ProbeLoopConfig)> {
     match readiness {
         cuenv_core::manifest::Readiness::Port(p) => {
@@ -180,7 +184,11 @@ pub fn create_probe(
                 c.common.timeout.as_deref(),
                 c.common.initial_delay.as_deref(),
             )?;
-            let runner = command::CommandProbe::new(c.command.clone(), c.args.clone());
+            let runner = command::CommandProbe::new(
+                c.command.clone(),
+                c.args.clone(),
+                working_dir.to_path_buf(),
+            );
             Ok((Box::new(runner), config))
         }
         cuenv_core::manifest::Readiness::Delay(d) => {

@@ -504,7 +504,7 @@ impl ServiceSupervisor {
                         }
                     } else {
                         // Non-log probes: create_probe is fine
-                        match probes::create_probe(readiness) {
+                        match probes::create_probe(readiness, &self.process().working_dir()) {
                             Ok((probe, config)) => {
                                 let config = config.capped_by(startup_cap);
                                 Ok(probes::run_probe_loop(probe.as_ref(), &config).await)
