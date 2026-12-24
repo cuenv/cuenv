@@ -444,9 +444,12 @@ impl Environment {
     /// Returns the full path if found, or the original command if not found
     /// (letting the spawn fail with a proper error).
     pub fn resolve_command(&self, command: &str) -> String {
-        // If command is already an absolute path, use it directly
-        if command.starts_with('/') {
-            tracing::debug!(command = %command, "Command is already absolute path");
+        // A command that names a path, absolute or relative (`./tool`,
+        // `bin/tool`), is never searched for. A relative one belongs to the
+        // directory the program is started in, as `execvp` reads it, so
+        // joining it onto a PATH directory would run a different program.
+        if command.chars().any(std::path::is_separator) {
+            tracing::debug!(command = %command, "Command names a path, not searching PATH");
             return command.to_string();
         }
 

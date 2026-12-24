@@ -115,15 +115,19 @@ pub fn generate_completions(shell: Shell) {
 /// Try to handle a completion request. Returns true if this was a completion request.
 ///
 /// Call this early in `main()` - if it returns true, exit immediately.
+///
+/// Only a request the completion library really answered counts. `COMPLETE`
+/// set to nothing or to `0` is not a request, so the command the caller typed
+/// runs as usual; a value naming no shell is refused with an error instead of
+/// being taken for a handled request.
 pub fn try_complete() -> bool {
     use clap_complete::env::CompleteEnv;
 
-    // Check if COMPLETE env var is set - if so, handle completion and return true
-    if std::env::var("COMPLETE").is_ok() {
-        CompleteEnv::with_factory(Cli::command).complete();
-        return true;
-    }
-    false
+    let arguments = std::env::args_os();
+    let current_dir = std::env::current_dir().ok();
+    CompleteEnv::with_factory(Cli::command)
+        .try_complete(arguments, current_dir.as_deref())
+        .unwrap_or_else(|error| error.exit())
 }
 
 /// Parse command line arguments into a CLI structure.

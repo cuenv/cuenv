@@ -5,13 +5,13 @@ use std::sync::Arc;
 use regex::Regex;
 use rscue_core::value::{
     BottomKind, MaterializedList, MaterializedStruct, MaterializedValue, ValidatorConstraint,
-    ValidatorError, ValueKind, ValueView,
+    ValidatorError, ValidatorFn, ValueKind, ValueView,
 };
 
 use crate::helpers::{require_i64, require_str};
 use crate::traits::{
-    DefaultStdlibPackage, ParameterizedValidatorBuiltin, ParameterizedValidatorBuiltinNewArgs,
-    StdlibPackage, ZeroArgValidatorBuiltin, ZeroArgValidatorBuiltinNewArgs,
+    BuiltinFn, BuiltinMode, DefaultStdlibPackage, StdlibPackage, ZeroArgValidatorBuiltin,
+    ZeroArgValidatorBuiltinNewArgs,
 };
 
 /// Builds the `"regexp"` standard library package.
@@ -31,22 +31,7 @@ pub fn build_package() -> impl StdlibPackage {
         .with_fn("FindAllSubmatch", 3..=3, find_all_submatch)
         .with_fn("FindNamedSubmatch", 2..=2, find_named_submatch)
         .with_fn("FindAllNamedSubmatch", 3..=3, find_all_named_submatch)
-        .with_builtin(ParameterizedValidatorBuiltin::new(
-            ParameterizedValidatorBuiltinNewArgs {
-                package_path: "regexp",
-                symbol: "Match",
-                constraint_arity: 1,
-                error_on_direct_false: false,
-                factory: |args| {
-                    let pat = require_str(args[0], "regexp.Match pattern")?;
-                    let re = compile_regex(pat)?;
-                    Ok(Arc::new(RegexpMatchValidator {
-                        pattern: pat.to_string(),
-                        re,
-                    }))
-                },
-            },
-        ))
+        .with_builtin(MatchBuiltin)
         .with_fn("ReplaceAll", 3..=3, replace_all)
         .with_fn("ReplaceAllLiteral", 3..=3, replace_all_literal)
         .with_fn("QuoteMeta", 1..=1, quote_meta)
@@ -84,10 +69,88 @@ impl ValidatorConstraint for RegexpValidValidator {
     }
 }
 
+/// `regexp.Match(pattern, s)`: whether `s` contains a match of `pattern`.
+///
+/// The pattern comes first, as in CUE. CUE's constraint form takes the
+/// *value* as the first argument, so `v & regexp.Match(s)` asks whether `s`
+/// contains a match of the pattern `v`. Both are kept exactly as CUE has them
+/// so that a project selects the same tasks on either evaluator.
+#[derive(Debug)]
+struct MatchBuiltin;
+
+impl ValidatorFn for MatchBuiltin {
+    fn name(&self) -> &str {
+        "regexp.Match"
+    }
+
+    fn call(&self, args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
+        match args {
+            [subject] => Ok(MaterializedValue::Validator(subject_validator(*subject)?)),
+            [pattern, subject] => {
+                let pattern = require_str(*pattern, "regexp.Match pattern")?;
+                let subject = require_str(*subject, "regexp.Match s")?;
+                Ok(MaterializedValue::Bool(Some(
+                    compile_regex(pattern)?.is_match(subject),
+                )))
+            }
+            _ => Err(ValidatorError::new(
+                BottomKind::EvalError,
+                format!(
+                    "expected 1 or 2 arguments in call to regexp.Match, got {}",
+                    args.len()
+                ),
+            )),
+        }
+    }
+
+    fn as_validator(
+        &self,
+        args: &[&dyn ValueView],
+    ) -> Result<Arc<dyn ValidatorConstraint>, ValidatorError> {
+        match args {
+            [subject] => subject_validator(*subject),
+            _ => Err(ValidatorError::new(
+                BottomKind::EvalError,
+                format!(
+                    "expected 1 argument for validator regexp.Match, got {}",
+                    args.len()
+                ),
+            )),
+        }
+    }
+}
+
+impl BuiltinFn for MatchBuiltin {
+    fn symbol_name(&self) -> &str {
+        "Match"
+    }
+
+    fn package_path(&self) -> &str {
+        "regexp"
+    }
+
+    fn mode(&self) -> BuiltinMode {
+        BuiltinMode::Validator
+    }
+
+    fn arity(&self) -> (usize, usize) {
+        (1, 2)
+    }
+}
+
+fn subject_validator(
+    subject: &dyn ValueView,
+) -> Result<Arc<dyn ValidatorConstraint>, ValidatorError> {
+    Ok(Arc::new(RegexpMatchValidator {
+        subject: require_str(subject, "regexp.Match s")?.to_string(),
+    }))
+}
+
+/// The value being constrained is the pattern; `subject` is the string it
+/// has to match.
 #[derive(Debug)]
 struct RegexpMatchValidator {
-    pattern: String,
-    re: Regex,
+    subject: String,
 }
 
 impl ValidatorConstraint for RegexpMatchValidator {
@@ -100,19 +163,19 @@ impl ValidatorConstraint for RegexpMatchValidator {
     }
 
     fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
-        let s = require_str(value, "regexp.Match")?;
-        if self.re.is_match(s) {
+        let pattern = require_str(value, "regexp.Match")?;
+        if compile_regex(pattern)?.is_match(&self.subject) {
             Ok(())
         } else {
             Err(ValidatorError::conflict(format!(
-                "string {s:?} does not match {:?}",
-                self.pattern
+                "string {:?} does not match {pattern:?}",
+                self.subject
             )))
         }
     }
 
     fn describe(&self) -> String {
-        format!("regexp.Match({:?})", self.pattern)
+        format!("regexp.Match({:?})", self.subject)
     }
 }
 

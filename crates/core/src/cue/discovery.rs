@@ -151,13 +151,18 @@ pub fn detect_package_name(path: &Path) -> Result<Option<String>> {
             continue;
         }
 
-        if let Some(rest) = trimmed.strip_prefix("package ") {
-            if let Some(name) = rest.split_whitespace().next()
-                && !name.is_empty()
-            {
-                return Ok(Some(name.to_string()));
-            }
-            return Ok(None);
+        // Any blank after the keyword separates it from the name: a tab as
+        // well as a space. A name ends where an identifier does, so a
+        // trailing `,` or `;` is not part of it. `package: x` is a field.
+        if let Some(rest) = trimmed.strip_prefix("package")
+            && rest.starts_with(char::is_whitespace)
+        {
+            let name: String = rest
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+                .collect();
+            return Ok((!name.is_empty()).then_some(name));
         }
         break;
     }
@@ -469,6 +474,30 @@ package cuenv // inline
 
         let package = super::detect_package_name(Path::new(file.path())).unwrap();
         assert_eq!(package, Some("cuenv".to_string()));
+    }
+
+    #[test]
+    fn detect_package_name_reads_every_legal_spelling_of_the_clause() {
+        for (source, expected) in [
+            ("package cuenv\n", Some("cuenv")),
+            ("package\tcuenv\n", Some("cuenv")),
+            ("package \tcuenv\n", Some("cuenv")),
+            ("package\t cuenv\n", Some("cuenv")),
+            ("package cuenv,\n", Some("cuenv")),
+            ("package cuenv;\n", Some("cuenv")),
+            ("package   cuenv // note\n", Some("cuenv")),
+            ("\u{feff}package cuenv\n", Some("cuenv")),
+            ("/* c */ package cuenv\n", Some("cuenv")),
+            ("package: \"x\"\n", None),
+            ("package : \"x\"\n", None),
+            ("packages: 1\n", None),
+            ("package\n", None),
+        ] {
+            let mut file = NamedTempFile::new().unwrap();
+            write!(file, "{source}").unwrap();
+            let package = super::detect_package_name(Path::new(file.path())).unwrap();
+            assert_eq!(package.as_deref(), expected, "{source:?}");
+        }
     }
 
     #[test]
