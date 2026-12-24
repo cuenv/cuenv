@@ -129,7 +129,7 @@ mod tests {
             notes,
             "# cuenv 0.83.0\n\n\
              ## Breaking changes\n\n\
-             - drop the old flag ([#700](https://github.com/cuenv/cuenv/pull/700))\n\n\
+             - drop the old flag ([#700](https://code.rawkode.dev/cuenv/monorepo/-/issues/700))\n\n\
              ## Features\n\n\
              - add release check ([#757](https://github.com/cuenv/cuenv/pull/757))\n\n\
              ## Fixes\n\n\

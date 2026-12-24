@@ -34,7 +34,7 @@ cargo test --workspace
 
 ### Finding Issues to Work On
 
-- Check the [issue tracker](https://github.com/cuenv/cuenv/issues)
+- Check the [issue tracker on Tartan](https://code.rawkode.dev/cuenv/monorepo/-/issues)
 - Look for issues labeled `good first issue` or `help wanted`
 - Join [discussions](https://github.com/cuenv/cuenv/discussions) to propose new features
 

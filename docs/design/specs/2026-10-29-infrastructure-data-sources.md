@@ -1,6 +1,6 @@
 # Provider data sources
 
-Issue: [#545](https://github.com/cuenv/cuenv/issues/545). Included with sensitive
+Issue: [#545](https://code.rawkode.dev/cuenv/monorepo/-/issues/545). Included with sensitive
 output references in [#544](https://github.com/cuenv/cuenv/pull/544).
 
 Infrastructure remains experimental. This increment adds read-only provider

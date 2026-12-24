@@ -285,7 +285,7 @@ cuenv --level trace env print
 
 If you can't resolve an issue:
 
-1. **Search existing issues:** [GitHub Issues](https://github.com/cuenv/cuenv/issues)
+1. **Search existing issues:** [Issues on Tartan](https://code.rawkode.dev/cuenv/monorepo/-/issues)
 
 2. **Create a new issue** with:
    - cuenv version (`cuenv version`)

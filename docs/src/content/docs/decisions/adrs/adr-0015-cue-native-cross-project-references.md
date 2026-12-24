@@ -20,7 +20,7 @@ named the project by a string, its `name` or a path, and through `../` string
 inputs. Neither form could be checked by CUE, both were resolved by scanning
 the module, and `cuenv ci` could not compare `../` inputs with changed files:
 a change to another project's file reported "No affected tasks"
-([#611](https://github.com/cuenv/cuenv/issues/611)). The full design and its
+([#611](https://code.rawkode.dev/cuenv/monorepo/-/issues/611)). The full design and its
 reviews are in `docs/design/specs/2026-11-12-cross-project-references.md`.
 
 ## Decisions
