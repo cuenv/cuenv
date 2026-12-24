@@ -14,8 +14,9 @@ import (
 //
 // The zone and the custom domain already exist. Adopt the domain once:
 //
-//   cuenv i import domain d1b2e23fa5bfa710c9a4e7a51f6dfb034df757dc \
-//     -p infrastructure/cuenv-dev
+//   cuenv i import cloudflare_workers_custom_domain.domain \
+//     d1b2e23fa5bfa710c9a4e7a51f6dfb034df757dc \
+//     -p infrastructure/cuenv-dev --package cuenvdev
 //
 // (`cuenv i plan` then reports no changes.)
 _account: env.CLOUDFLARE_ACCOUNT_ID

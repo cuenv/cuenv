@@ -20,4 +20,5 @@ specs/quint/_apalache-out
 specs/quint/tmp
 target
 /cue.mod/gen/registry.terraform.io/cloudflare/cloudflare/
+/cue.mod/gen/registry.terraform.io/integrations/github/
 scripts.gen.cue

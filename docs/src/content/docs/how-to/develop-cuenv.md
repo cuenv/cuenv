@@ -130,8 +130,42 @@ How `env.cue` is organised:
   State lives in the shared `cuenv-state` R2 bucket, the same one Rawkode Academy uses,
   under `github.com/cuenv/cuenv/`. The site's code is still deployed by `docs.deploy`;
   the apex's proxied AAAA record belongs to the custom domain, so it is not declared.
-  Adopt the existing domain once with `cuenv i import domain <id>` (the id is in the
-  comment of `infrastructure.cue`).
+  Adopt the existing domain once with
+  `cuenv i import cloudflare_workers_custom_domain.domain <id> -p infrastructure/cuenv-dev --package cuenvdev`
+  (the id is in the comment of `infrastructure.cue`). An import takes the resource's
+  address, its type and its name in `resources`, and the project's `--package`.
+- `infrastructure/github` manages GitHub's side of this repository now that it lives on
+  Tartan (`https://code.rawkode.dev/cuenv/monorepo`). GitHub keeps a read-only copy that
+  Tartan's Mirrors extension pushes `main` and its tags to; Actions still build and release
+  from it. The project turns issues off, sets a description that says where the code lives,
+  adds the mirror's deploy key and pins every other repository setting to its current value.
+  State is in the same `cuenv-state` bucket, and the provider token is your own
+  `gh auth token`. Only plan, apply and import may read that token (`allowInfrastructure`),
+  and the provider runs with `providerEnvironment: "isolated"` and `GH_PATH` pointing at a
+  program that does not exist. That matters because the GitHub provider signs in by itself
+  when it has no token: it runs `gh auth token`, and `gh` answers from `GH_TOKEN`,
+  `GITHUB_TOKEN` or the login stored under `HOME`; it also reads `GITHUB_APP_*`. So a bare
+  token policy does not stop `cuenv i destroy`; the isolated environment and `GH_PATH` do
+  (checked against provider 6.13.0 and a stand-in GitHub API, never the real repository).
+  Without them a `destroy` run before the first apply would delete the repository, because
+  the provider cannot read `archive_on_destroy` back and so an imported record lacks it; the
+  resource sets it so that a deliberate teardown after the first apply archives instead
+  (GitHub's API cannot unarchive). To tear the repository down on purpose, add `destroy` to
+  the token policy and remove `GH_PATH`, and only after the first apply. The mirror's
+  public key comes from Tartan (the mirror named `github`, in the repository's Settings
+  there) through
+  `TARTAN_MIRROR_PUBLIC_KEY`, read by a command that fails when it is empty or not an SSH
+  public key. A deleted and recreated repository, an uninstalled Mirrors extension or a
+  renamed mirror makes a new key; a rename or move of the repository keeps it. The Tartan
+  repository path is one line in `infrastructure.cue`. The order is: import the issues to
+  Tartan, adopt the repository with
+  `cuenv i import github_repository.repository cuenv -p infrastructure/github --package cuenvgithub`,
+  read the plan, apply (the key first, then the repository), let Tartan push a commit to
+  GitHub, and last run `TARTAN_MIRRORED_COMMIT=<sha> cuenv task pulls.disable`, which
+  refuses unless that commit is on GitHub's `main`. The GitHub provider cannot turn pull
+  requests off yet (integrations/terraform-provider-github#3198), which is why that is a
+  task; `cuenv task pulls.check` fails while they are still on. Do not apply any of it until
+  Tartan's `main` has caught up with GitHub's `main`, so the fast-forward mirror can push.
 - `hooks.prePush` runs `cuenv fmt` and `ci.schema-docs-check` before every push. Install
   the git hook once with `cuenv sync git-hooks` (cuenv 0.83.0 or later; earlier
   versions generated a hook that never ran the declared hooks). A failing hook aborts the push.
