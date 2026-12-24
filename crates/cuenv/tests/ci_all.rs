@@ -103,6 +103,47 @@ tasks: {
 }
 
 #[test]
+fn a_pipeline_task_that_is_a_group_runs_its_members_and_succeeds() -> TestResult {
+    let fixture = Fixture::new(
+        r#"package cuenv
+name: "fixture"
+let _tasks = tasks
+ci: pipelines: verify: tasks: [_tasks.checks]
+tasks: checks: {
+  type: "group"
+  first: {hermetic: false, command: "sh", args: ["-c", "printf one > first-ran"]}
+  second: {hermetic: false, command: "sh", args: ["-c", "printf two > second-ran"]}
+}
+"#,
+    )?;
+    let output = fixture.run(&["ci", "--pipeline", "verify", "--all"])?;
+    assert_success(&output);
+    assert!(fixture.directory.path().join("first-ran").exists());
+    assert!(fixture.directory.path().join("second-ran").exists());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("No tasks to execute"));
+    Ok(())
+}
+
+#[test]
+fn a_pipeline_task_that_is_a_group_fails_when_a_member_does() -> TestResult {
+    let fixture = Fixture::new(
+        r#"package cuenv
+name: "fixture"
+let _tasks = tasks
+ci: pipelines: verify: tasks: [_tasks.checks]
+tasks: checks: {
+  type: "group"
+  fine: {hermetic: false, command: "sh", args: ["-c", "true"]}
+  reject: {hermetic: false, command: "sh", args: ["-c", "exit 7"]}
+}
+"#,
+    )?;
+    let output = fixture.run(&["ci", "--pipeline", "verify", "--all"])?;
+    assert!(!output.status.success());
+    Ok(())
+}
+
+#[test]
 fn all_propagates_a_real_task_failure() -> TestResult {
     let fixture = Fixture::new(
         r#"package cuenv

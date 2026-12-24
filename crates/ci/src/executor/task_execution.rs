@@ -419,9 +419,43 @@ async fn execute_task_with_deps(
         return Ok(failed);
     }
 
-    outputs
-        .remove(&canonical_name)
-        .ok_or_else(|| ExecutorError::Compilation("No tasks to execute".into()))
+    match outputs.remove(&canonical_name) {
+        Some(output) => Ok(output),
+        // A group has no node of its own: its members ran, and every one of
+        // them succeeded, so the group did.
+        None => group_output(&canonical_name, outputs.into_values()),
+    }
+}
+
+/// The result of a group task, from the results of the members that ran.
+///
+/// A group, or a sequence's wrapper, is not a node of the graph, so nothing
+/// reports under its own name. It succeeds when its members all did; a failed
+/// member was returned before this is reached. A group with no member to run
+/// is an error, as an empty plan is.
+fn group_output(
+    name: &str,
+    members: impl IntoIterator<Item = TaskOutput>,
+) -> std::result::Result<TaskOutput, ExecutorError> {
+    let mut members = members.into_iter().peekable();
+    if members.peek().is_none() {
+        return Err(ExecutorError::Compilation("No tasks to execute".into()));
+    }
+    let mut output = TaskOutput {
+        task_id: name.to_string(),
+        exit_code: 0,
+        stdout: String::new(),
+        stderr: String::new(),
+        success: true,
+        from_cache: true,
+        duration_ms: 0,
+        captures: HashMap::new(),
+    };
+    for member in members {
+        output.from_cache &= member.from_cache;
+        output.duration_ms = output.duration_ms.max(member.duration_ms);
+    }
+    Ok(output)
 }
 
 /// What the tasks of one pipeline task's graph run with.
@@ -861,6 +895,69 @@ async fn execute_staged(staged: StagedTask<'_>) -> std::result::Result<TaskOutpu
 mod tests {
     use super::*;
     use cuenv_core::tasks::Input;
+
+    /// A member of a group that ran.
+    fn executed_member(id: &str, duration_ms: u64) -> TaskOutput {
+        TaskOutput {
+            task_id: id.to_string(),
+            exit_code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+            success: true,
+            from_cache: false,
+            duration_ms,
+            captures: HashMap::new(),
+        }
+    }
+
+    /// A member of a group that was restored from the cache.
+    fn cached_member(id: &str, duration_ms: u64) -> TaskOutput {
+        TaskOutput {
+            from_cache: true,
+            ..executed_member(id, duration_ms)
+        }
+    }
+
+    #[test]
+    fn a_group_succeeds_under_its_own_name_when_its_members_did() -> Result<(), ExecutorError> {
+        let output = group_output(
+            "checks",
+            [
+                cached_member("checks.fmt", 40),
+                executed_member("checks.deny", 90),
+            ],
+        )?;
+        assert_eq!(output.task_id, "checks");
+        assert!(output.success);
+        assert_eq!(output.exit_code, 0);
+        assert!(
+            !output.from_cache,
+            "one member ran, so the group was not restored whole"
+        );
+        assert_eq!(output.duration_ms, 90);
+        Ok(())
+    }
+
+    #[test]
+    fn a_group_is_restored_from_cache_only_when_every_member_was() -> Result<(), ExecutorError> {
+        let output = group_output(
+            "checks",
+            [
+                cached_member("checks.fmt", 1),
+                cached_member("checks.deny", 2),
+            ],
+        )?;
+        assert!(output.from_cache);
+        Ok(())
+    }
+
+    #[test]
+    fn a_group_without_members_has_nothing_to_execute() {
+        assert!(matches!(
+            group_output("checks", std::iter::empty()),
+            Err(ExecutorError::Compilation(message)) if message == "No tasks to execute"
+        ));
+    }
 
     /// Run one task of `project` in `directory`, as a node of a graph would.
     async fn run_in_project(

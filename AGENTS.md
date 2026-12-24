@@ -271,6 +271,7 @@ Rules the commands enforce or leave to you:
 
 - **No `v` prefix** on tags or release titles. Use `0.27.1`, never `v0.27.1`.
 - Git tags must be annotated: `git tag -a 0.27.1 -m "message"`.
+- rscue is released separately under `rscue/X.Y.Z` tags. Every publishing task of the `release` pipeline carries `#cuenvRelease` in `env.cue`, so publishing an rscue release does not publish cuenv. Give a new publishing task the same definition.
 - Release commit message format: `release: 0.27.1`.
 - Do not edit `cue.mod/module.cue` for release-only version bumps unless there is a separate CUE module metadata change. `cuenv sync` never writes `cue.mod/module.cue`; consumer projects update their schema dependency with `cue mod get`.
 - Create a GitHub release with `gh release create <tag>` using the bare version as the title.
