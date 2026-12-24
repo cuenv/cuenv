@@ -563,9 +563,11 @@ pub fn evaluate_cue_file(file_path: &Path) -> Result<serde_json::Value> {
     crate::native::evaluate_cue_file(file_path)
 }
 
-/// Read the module path `cue.mod/module.cue` declares, with the module file
-/// parser rather than a line search, so formatting and unrelated fields (a
-/// `custom` entry with a `module` field of its own, say) cannot change it.
+/// Read the module path `cue.mod/module.cue` declares.
+///
+/// The module file parser reads it, not a line search, so formatting and
+/// unrelated fields (a `custom` entry with a `module` field of its own, say)
+/// cannot change it.
 ///
 /// # Errors
 ///

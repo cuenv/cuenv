@@ -707,7 +707,7 @@ fn include_service_dependencies(
 ) {
     let mut pending: Vec<String> = selected_services
         .values()
-        .flat_map(|service| service_dependency_names(service))
+        .flat_map(service_dependency_names)
         .collect();
 
     while let Some(dependency_name) = pending.pop() {
@@ -933,7 +933,7 @@ mod tests {
         by_service.get_mut("api").unwrap().depends_on =
             vec![TaskDependency::of_kind("prepare", DependencyKind::Service)];
         let result = DependencyPlanner::new(&tasks, &images, &services).plan(&by_service)?;
-        assert!(result.task_roots.is_empty());
+        assert_eq!(result.task_roots, Vec::<String>::new());
 
         // An included service is only pulled in for the dependencies stamped as services.
         let mut chosen = selected;

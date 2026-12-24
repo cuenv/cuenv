@@ -1286,7 +1286,7 @@ async fn interrupted_at(
     let mut held = server.pause_next(request.0, request.1, BarrierPosition::BeforeApply);
     let signal = async {
         held.reached(Duration::from_secs(10)).await.unwrap();
-        harness._signals.send(()).unwrap();
+        harness.signals.send(()).unwrap();
         // The signal watcher runs on its own task.
         while !harness.interrupts.is_requested() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1474,7 +1474,7 @@ async fn an_interrupted_migration_stops_between_tenants_and_a_rerun_finishes() {
     let signal = async {
         use std::time::Duration;
         held.reached(Duration::from_secs(10)).await.unwrap();
-        harness._signals.send(()).unwrap();
+        harness.signals.send(()).unwrap();
         while !harness.interrupts.is_requested() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

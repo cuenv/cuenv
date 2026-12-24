@@ -1102,6 +1102,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
     async fn run_supervisor(
         service: Service,
         shutdown: CancellationToken,

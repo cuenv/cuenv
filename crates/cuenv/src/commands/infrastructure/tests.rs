@@ -1066,8 +1066,9 @@ struct Harness {
     interrupts: Interrupts,
     answers: ScriptedAnswers,
     directory: tempfile::TempDir,
-    /// Kept so the signal source stays open.
-    _signals: mpsc::UnboundedSender<()>,
+    /// The source of the signals the interrupt watcher reads: held open, and
+    /// used by the tests that deliver one.
+    signals: mpsc::UnboundedSender<()>,
 }
 
 impl Harness {
@@ -1118,7 +1119,7 @@ impl Harness {
                 locks_while_asked: Mutex::new(Vec::new()),
             },
             directory: module_directory(),
-            _signals: signals,
+            signals,
         }
     }
 
