@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use cuenv_core::manifest::Service;
+use cuenv_core::tasks::DependencyKind;
 use cuenv_events::{emit_service_pending, emit_stdout};
 use cuenv_task_graph::{NodeKind, TaskGraph};
 
@@ -51,6 +52,7 @@ impl cuenv_task_graph::TaskNodeData for ServiceNode {
 pub fn build_service_graph(
     services: &HashMap<String, Service>,
 ) -> crate::Result<TaskGraph<ServiceNode>> {
+    reject_colliding_names(services)?;
     let mut graph = TaskGraph::new();
 
     // Add service nodes
@@ -58,6 +60,7 @@ pub fn build_service_graph(
         let deps: Vec<String> = service
             .depends_on
             .iter()
+            .filter(|dependency| dependency.may_name(DependencyKind::Service))
             .map(|d| d.name.clone())
             .filter(|dep| services.contains_key(dep))
             .collect();
@@ -71,6 +74,33 @@ pub fn build_service_graph(
     Ok(graph)
 }
 
+/// Refuse services whose names differ only by case: their state and log files
+/// are one file on a case-insensitive file system.
+fn reject_colliding_names(services: &HashMap<String, Service>) -> crate::Result<()> {
+    let mut folded: HashMap<String, &str> = HashMap::new();
+    let mut names: Vec<&str> = services.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    for name in names {
+        if let Some(first) = folded.insert(name.to_lowercase(), name) {
+            return Err(cuenv_core::Error::configuration(format!(
+                "services '{first}' and '{name}' differ only by case, so they would share state \
+                 and log files on a case-insensitive file system; rename one"
+            ))
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Aborts a background task when dropped.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// The main service controller.
 pub struct ServiceController {
     config: ControllerConfig,
@@ -82,6 +112,31 @@ impl ServiceController {
     #[must_use]
     pub fn new(config: ControllerConfig, shutdown: CancellationToken) -> Self {
         Self { config, shutdown }
+    }
+
+    /// Cancel the controller when `cuenv down` queues a whole-session shutdown
+    /// request addressed to this controller. The returned guard stops the
+    /// watch when dropped.
+    fn watch_for_shutdown_requests(&self, session: Arc<SessionManager>) -> AbortOnDrop {
+        let shutdown = self.shutdown.clone();
+        let watcher = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
+            loop {
+                interval.tick().await;
+                match session.take_shutdown_request() {
+                    Ok(true) => {
+                        debug!("Shutdown requested through the session");
+                        shutdown.cancel();
+                        return;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        debug!(error = %error, "Failed to read a shutdown request");
+                    }
+                }
+            }
+        });
+        AbortOnDrop(watcher.abort_handle())
     }
 
     /// Bring up all services in the graph.
@@ -102,6 +157,7 @@ impl ServiceController {
         session: Arc<SessionManager>,
     ) -> crate::Result<()> {
         let parallel_groups = graph.parallel_groups().map_err(cuenv_core::Error::from)?;
+        let _shutdown_requests = self.watch_for_shutdown_requests(Arc::clone(&session));
         let mut supervisor_handles: JoinSet<(String, SupervisorResult)> = JoinSet::new();
         let mut startup_failures: Vec<(String, String)> = Vec::new();
 
@@ -216,6 +272,10 @@ impl ServiceController {
             });
         }
 
+        // Every failure after startup lands here, the one that ends the run
+        // included, so that `cuenv up` reports it in its own exit status.
+        let mut runtime_failures: Vec<(String, String)> = Vec::new();
+
         if !self.shutdown.is_cancelled() {
             emit_stdout!("All services are up. Press Ctrl-C to stop.");
             // Monitor for runtime failures alongside shutdown signal
@@ -226,12 +286,17 @@ impl ServiceController {
                         match result {
                             Some(Ok((name, SupervisorResult::Failed(msg)))) => {
                                 emit_stdout!(format!("Service '{name}' failed at runtime: {msg}"));
+                                runtime_failures.push((name, msg));
                                 self.shutdown.cancel();
                                 break;
                             }
                             Some(Ok((_, SupervisorResult::Stopped))) => {}
                             Some(Err(e)) => {
                                 emit_stdout!(format!("Service supervisor panicked: {e}"));
+                                runtime_failures.push((
+                                    "unknown".to_string(),
+                                    format!("supervisor panicked: {e}"),
+                                ));
                                 self.shutdown.cancel();
                                 break;
                             }
@@ -245,7 +310,6 @@ impl ServiceController {
         emit_stdout!("Shutting down services...");
 
         // Wait for remaining supervisors to finish
-        let mut runtime_failures: Vec<(String, String)> = Vec::new();
         while let Some(result) = supervisor_handles.join_next().await {
             match result {
                 Ok((name, SupervisorResult::Stopped)) => {
@@ -332,5 +396,142 @@ mod tests {
         assert_eq!(groups[0][0].name, "api");
 
         Ok(())
+    }
+
+    #[cfg(unix)]
+    fn script_service(script: &str, restart_never: bool) -> Service {
+        use cuenv_core::manifest::{Entrypoint, RestartPolicy, Script};
+        Service {
+            entrypoint: Entrypoint::Script(Script {
+                script: script.to_string(),
+                script_shell: None,
+                shell_options: None,
+            }),
+            restart: restart_never.then(|| RestartPolicy {
+                mode: Some("never".to_string()),
+                backoff: None,
+                max_restarts: None,
+                window: None,
+            }),
+            ..Service::default()
+        }
+    }
+
+    #[cfg(unix)]
+    async fn bring_up(
+        services: HashMap<String, Service>,
+        shutdown: CancellationToken,
+    ) -> (crate::Result<()>, tempfile::TempDir) {
+        let project = tempfile::tempdir().unwrap();
+        let session = Arc::new(SessionManager::create(project.path(), "up-test").unwrap());
+        let graph = build_service_graph(&services).unwrap();
+        let controller = ServiceController::new(
+            ControllerConfig {
+                project_root: project.path().to_path_buf(),
+                rebuilder: None,
+            },
+            shutdown,
+        );
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            controller.execute_up(&graph, &services, session),
+        )
+        .await
+        .expect("the controller must finish");
+        (result, project)
+    }
+
+    /// A service that dies after `cuenv up` reported everything ready ends the
+    /// run with an error naming it, even though the peer was healthy and was
+    /// stopped by the controller's own shutdown.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_service_that_dies_after_startup_fails_the_run() {
+        let mut services = HashMap::new();
+        services.insert("job".to_string(), script_service("sleep 0.3; exit 7", true));
+        services.insert("peer".to_string(), script_service("sleep 30", true));
+
+        let (result, _project) = bring_up(services, CancellationToken::new()).await;
+
+        let error = result.expect_err("a crashed service must not read as success");
+        let message = error.to_string();
+        assert!(message.contains("job"), "{message}");
+        assert!(message.contains("code 7"), "{message}");
+        assert!(!message.contains("peer"), "{message}");
+    }
+
+    /// An operator's stop is not a failure.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_operator_requested_stop_is_a_clean_exit() {
+        let mut services = HashMap::new();
+        services.insert("peer".to_string(), script_service("sleep 30", true));
+        let shutdown = CancellationToken::new();
+        let stopper = shutdown.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            stopper.cancel();
+        });
+
+        let (result, _project) = bring_up(services, shutdown).await;
+        result.expect("a stop requested by the operator is a clean exit");
+    }
+
+    /// A service that exits cleanly under `restart: never` is not a failure
+    /// either.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_service_that_exits_zero_is_a_clean_exit() {
+        let mut services = HashMap::new();
+        services.insert("once".to_string(), script_service("exit 0", true));
+
+        let (result, _project) = bring_up(services, CancellationToken::new()).await;
+        result.expect("exit 0 with no restart is success");
+    }
+
+    /// `cuenv down` reaches a running controller through the session.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_down_request_stops_the_controller_cleanly() {
+        let project = tempfile::tempdir().unwrap();
+        let mut services = HashMap::new();
+        services.insert("peer".to_string(), script_service("sleep 30", true));
+        let session = Arc::new(SessionManager::create(project.path(), "up-test").unwrap());
+        let graph = build_service_graph(&services).unwrap();
+        let controller = ServiceController::new(
+            ControllerConfig {
+                project_root: project.path().to_path_buf(),
+                rebuilder: None,
+            },
+            CancellationToken::new(),
+        );
+        let viewer = SessionManager::load(project.path()).unwrap();
+        let down = tokio::task::spawn_blocking(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            viewer.request_shutdown_within(std::time::Duration::from_secs(20))
+        });
+
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            controller.execute_up(&graph, &services, session),
+        )
+        .await
+        .expect("the controller must stop on request");
+        result.expect("a requested shutdown is a clean exit");
+        assert!(matches!(
+            down.await.unwrap().unwrap(),
+            crate::session::ShutdownRequestOutcome::Acknowledged { .. }
+        ));
+    }
+
+    #[test]
+    fn services_that_differ_only_by_case_are_refused() {
+        let mut services = HashMap::new();
+        services.insert("Api".to_string(), Service::default());
+        services.insert("api".to_string(), Service::default());
+        let Err(error) = build_service_graph(&services) else {
+            panic!("two services would share one log file");
+        };
+        assert!(error.to_string().contains("differ only by case"), "{error}");
     }
 }

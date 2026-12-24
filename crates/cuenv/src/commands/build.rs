@@ -179,7 +179,10 @@ fn sorted_images(images: &HashMap<String, ContainerImage>) -> Vec<(&str, &Contai
     sorted
 }
 
-fn build_images(project_dir: &Path, images: &[(&str, &ContainerImage)]) -> cuenv_core::Result<()> {
+pub(super) fn build_images(
+    project_dir: &Path,
+    images: &[(&str, &ContainerImage)],
+) -> cuenv_core::Result<()> {
     images
         .iter()
         .try_for_each(|(name, image)| build_one_image(project_dir, name, image))

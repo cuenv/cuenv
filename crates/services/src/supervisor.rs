@@ -157,6 +157,13 @@ enum ServiceWait {
     Stop,
 }
 
+/// What ended the wait for a service's readiness probe.
+enum ProbeWait {
+    Probed(crate::Result<ProbeLoopResult>),
+    Exited(std::io::Result<std::process::ExitStatus>),
+    Stop,
+}
+
 /// What to do after a watched change once its rebuild tasks have run.
 enum AfterRebuild {
     /// The rebuild succeeded, or there was none: restart or signal.
@@ -456,6 +463,27 @@ impl ServiceSupervisor {
             // restart policy, instead of after the probe times out.
             let mut exited_before_ready = None;
             let ready = if let Some(ref readiness) = self.service.readiness {
+                let startup_cap = match self.service.timeout.as_deref() {
+                    Some(raw) => match crate::duration::parse_duration(raw) {
+                        Ok(cap) => Some(cap),
+                        Err(error) => {
+                            let msg = format!("invalid service timeout: {error}");
+                            emit_service_failed!(&self.name, &msg);
+                            self.log_state_update(StateUpdate {
+                                lifecycle: ServiceLifecycle::Failed,
+                                pid,
+                                exit_code: None,
+                                error: Some(&msg),
+                            });
+                            if !has_signaled_readiness {
+                                let _ = readiness_tx.send(ReadinessOutcome::Failed(msg.clone()));
+                            }
+                            let _ = self.process().stop(&mut child).await;
+                            return SupervisorResult::Failed(msg);
+                        }
+                    },
+                    None => None,
+                };
                 let probing = async {
                     if let Some(ref shared_probe) = *log_probe {
                         // Log probe: build config from common fields, run against the shared instance
@@ -468,24 +496,50 @@ impl ServiceSupervisor {
                                 .common_fields()
                                 .and_then(|c| c.initial_delay.as_deref()),
                         ) {
-                            Ok(config) => Ok(probes::run_probe_loop(shared_probe, &config).await),
+                            Ok(config) => {
+                                let config = config.capped_by(startup_cap);
+                                Ok(probes::run_probe_loop(shared_probe, &config).await)
+                            }
                             Err(e) => Err(e),
                         }
                     } else {
                         // Non-log probes: create_probe is fine
                         match probes::create_probe(readiness) {
                             Ok((probe, config)) => {
+                                let config = config.capped_by(startup_cap);
                                 Ok(probes::run_probe_loop(probe.as_ref(), &config).await)
                             }
                             Err(e) => Err(e),
                         }
                     }
                 };
-                let probe_result = tokio::select! {
-                    result = probing => Some(result),
-                    status = child.wait() => {
+                // Shutdown and a manual stop end the wait too: a probe that has
+                // minutes left to run must not hold up `cuenv down` or Ctrl-C.
+                let probe_wait = tokio::select! {
+                    result = probing => ProbeWait::Probed(result),
+                    status = child.wait() => ProbeWait::Exited(status),
+                    () = shutdown.cancelled() => ProbeWait::Stop,
+                    () = wait_for_control_request(
+                        self.session.as_ref(),
+                        &self.name,
+                        ManualControlRequest::Stop,
+                    ) => ProbeWait::Stop,
+                };
+                let probe_result = match probe_wait {
+                    ProbeWait::Probed(result) => Some(result),
+                    ProbeWait::Exited(status) => {
                         exited_before_ready = Some(status);
                         None
+                    }
+                    ProbeWait::Stop => {
+                        self.stop_running_process(&mut child).await;
+                        abort_output_handles(stdout_handle, stderr_handle);
+                        if !has_signaled_readiness {
+                            let _ = readiness_tx.send(ReadinessOutcome::Failed(
+                                "stopped before it was ready".to_string(),
+                            ));
+                        }
+                        return SupervisorResult::Stopped;
                     }
                 };
 
@@ -1019,5 +1073,113 @@ mod tests {
 
         shutdown.cancel();
         assert!(matches!(run.await.unwrap(), SupervisorResult::Stopped));
+    }
+
+    fn command_probe_service(
+        script: &str,
+        probe_timeout: &str,
+        service_timeout: Option<&str>,
+    ) -> Service {
+        Service {
+            entrypoint: Entrypoint::Script(Script {
+                script: "sleep 30".to_string(),
+                script_shell: None,
+                shell_options: None,
+            }),
+            readiness: Some(cuenv_core::manifest::Readiness::Command(
+                cuenv_core::manifest::ReadinessCommand {
+                    common: cuenv_core::manifest::ReadinessCommon {
+                        interval: Some("50ms".to_string()),
+                        timeout: Some(probe_timeout.to_string()),
+                        initial_delay: None,
+                    },
+                    command: "sh".to_string(),
+                    args: vec!["-c".to_string(), script.to_string()],
+                },
+            )),
+            timeout: service_timeout.map(str::to_string),
+            ..Service::default()
+        }
+    }
+
+    async fn run_supervisor(
+        service: Service,
+        shutdown: CancellationToken,
+    ) -> (SupervisorResult, ReadinessOutcome, tempfile::TempDir) {
+        let project = tempfile::tempdir().unwrap();
+        let session = Arc::new(SessionManager::create(project.path(), "probe-test").unwrap());
+        let supervisor = ServiceSupervisor::new(SupervisorConfig {
+            name: "svc".to_string(),
+            service,
+            project_root: project.path().to_path_buf(),
+            session,
+            rebuilder: None,
+        });
+        let (readiness_tx, readiness_rx) = watch::channel(ReadinessOutcome::Pending);
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            supervisor.run(shutdown, readiness_tx),
+        )
+        .await
+        .expect("the supervisor must finish");
+        let outcome = readiness_rx.borrow().clone();
+        (result, outcome, project)
+    }
+
+    /// A command probe that is slower than its own timeout does not make the
+    /// service ready, and its process does not outlive the deadline.
+    #[tokio::test]
+    async fn a_slow_command_probe_cannot_succeed_after_its_timeout() {
+        let marker = tempfile::tempdir().unwrap();
+        let done = marker.path().join("done");
+        let service = command_probe_service(
+            &format!("sleep 0.6; touch '{}'", done.display()),
+            "150ms",
+            None,
+        );
+        let (result, outcome, _project) = run_supervisor(service, CancellationToken::new()).await;
+
+        let SupervisorResult::Failed(message) = result else {
+            panic!("the probe ran out of time");
+        };
+        assert!(message.contains("timed out"), "{message}");
+        assert!(
+            matches!(outcome, ReadinessOutcome::Failed(_)),
+            "{outcome:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(!done.exists(), "the probe process outlived its deadline");
+    }
+
+    /// The service's own `timeout` caps a more generous probe timeout.
+    #[tokio::test]
+    async fn the_service_timeout_bounds_readiness() {
+        let service = command_probe_service("sleep 30", "60s", Some("200ms"));
+        let started = std::time::Instant::now();
+        let (result, outcome, _project) = run_supervisor(service, CancellationToken::new()).await;
+
+        assert!(matches!(result, SupervisorResult::Failed(_)));
+        assert!(
+            matches!(outcome, ReadinessOutcome::Failed(_)),
+            "{outcome:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Ctrl-C while a probe has most of its minute left stops at once.
+    #[tokio::test]
+    async fn shutdown_interrupts_a_running_probe() {
+        let service = command_probe_service("exit 1", "60s", None);
+        let shutdown = CancellationToken::new();
+        let canceller = shutdown.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            canceller.cancel();
+        });
+        let started = std::time::Instant::now();
+        let (result, _outcome, _project) = run_supervisor(service, shutdown).await;
+
+        assert!(matches!(result, SupervisorResult::Stopped));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

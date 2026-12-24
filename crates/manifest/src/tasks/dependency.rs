@@ -7,6 +7,11 @@ use serde::Serialize;
 /// `build` in the same project, `#content:build` in another. The embedded
 /// value is dropped once it is named.
 ///
+/// What a dependency names, when the evaluation said: `tasks.prepare` and
+/// `services.prepare` are two nodes called `prepare`, and only this tells
+/// them apart. `None` (a bare string, or a value that came without a stamp)
+/// leaves the name to be looked up where it is used.
+///
 /// Supports deserialization from:
 /// - A string: `"taskName"` -> `TaskDependency { name: "taskName" }`
 /// - An object with `_name`: `{ "_name": "taskName", ... }` -> `TaskDependency { name: "taskName" }`
@@ -16,6 +21,35 @@ pub struct TaskDependency {
     /// project, `#content:build`.
     #[serde(rename = "_name")]
     pub name: String,
+    /// What the name is the name of, when known.
+    #[serde(rename = "_kind", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DependencyKind>,
+}
+
+/// The kind of node a dependency names.
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum DependencyKind {
+    /// A task, or a group of tasks.
+    Task,
+    /// A service.
+    Service,
+    /// A container image.
+    Image,
+}
+
+impl DependencyKind {
+    /// The kind a `cuenvRef.kind` stamp or a reference path prefix names:
+    /// `task` and `group` are tasks.
+    #[must_use]
+    pub fn from_stamp(kind: &str) -> Option<Self> {
+        match kind {
+            "task" | "group" => Some(Self::Task),
+            "service" => Some(Self::Service),
+            "image" => Some(Self::Image),
+            _ => None,
+        }
+    }
 }
 
 impl<'de> serde::Deserialize<'de> for TaskDependency {
@@ -62,9 +96,21 @@ impl<'de> serde::Deserialize<'de> for TaskDependency {
                     .ok_or_else(|| de::Error::missing_field("_name"))?
                     .to_string();
 
-                // The embedded value has served its purpose once the name is
-                // known: its stamp was read when the project was loaded.
-                Ok(TaskDependency::from_name(name))
+                // What it names comes from the reference metadata (`_kind`) or
+                // from the value's own stamp. The rest of the embedded value
+                // has served its purpose once the name is known: its stamp was
+                // read when the project was loaded.
+                let kind = value
+                    .get("_kind")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| {
+                        value
+                            .get("cuenvRef")
+                            .and_then(|stamp| stamp.get("kind"))
+                            .and_then(|v| v.as_str())
+                    })
+                    .and_then(DependencyKind::from_stamp);
+                Ok(TaskDependency { name, kind })
             }
         }
 
@@ -76,7 +122,32 @@ impl TaskDependency {
     /// Create a new TaskDependency from a task name
     #[must_use]
     pub fn from_name(name: impl Into<String>) -> Self {
-        Self { name: name.into() }
+        Self {
+            name: name.into(),
+            kind: None,
+        }
+    }
+
+    /// A dependency on a node of a known kind.
+    #[must_use]
+    pub fn of_kind(name: impl Into<String>, kind: DependencyKind) -> Self {
+        Self {
+            name: name.into(),
+            kind: Some(kind),
+        }
+    }
+
+    /// What the name is the name of, when the evaluation said.
+    #[must_use]
+    pub const fn kind(&self) -> Option<DependencyKind> {
+        self.kind
+    }
+
+    /// Whether this dependency can name a node of `kind`: it does unless it
+    /// is stamped as something else.
+    #[must_use]
+    pub fn may_name(&self, kind: DependencyKind) -> bool {
+        self.kind.is_none_or(|named| named == kind)
     }
 
     /// Get the task name

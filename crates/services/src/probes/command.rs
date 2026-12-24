@@ -26,8 +26,12 @@ impl ProbeRunner for CommandProbe {
     async fn check(&self) -> ProbeOutcome {
         let result = Command::new(&self.command)
             .args(&self.args)
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
+            // The probe loop drops a check that outlives the deadline; the
+            // process goes with it instead of running on unowned.
+            .kill_on_drop(true)
             .status()
             .await;
 
@@ -57,6 +61,25 @@ mod tests {
         let probe = CommandProbe::new("false".to_string(), vec![]);
         let result = probe.check().await;
         assert!(matches!(result, ProbeOutcome::NotReady));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dropped_check_kills_its_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("finished");
+        let probe = CommandProbe::new(
+            "sh".to_string(),
+            vec![
+                "-c".to_string(),
+                format!("sleep 0.4; touch {}", marker.display()),
+            ],
+        );
+        let outcome =
+            tokio::time::timeout(std::time::Duration::from_millis(50), probe.check()).await;
+        assert!(outcome.is_err(), "the check should still be running");
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        assert!(!marker.exists(), "the command outlived its check");
     }
 
     #[tokio::test]
