@@ -25,8 +25,12 @@ Every release attaches prebuilt binaries to the [GitHub releases page](https://g
 #   cuenv-linux-arm64    (Linux, aarch64)
 ASSET=cuenv-linux-x64
 
+# The newest cuenv version, or set one yourself: VERSION=X.Y.Z
+VERSION="$(git ls-remote --tags --refs --sort=-v:refname https://github.com/cuenv/cuenv |
+  awk -F/ 'NF == 3 && $3 ~ /^[0-9]+[.][0-9]+[.][0-9]+$/ && !v { v = $3 } END { print v }')"
+
 curl -fsSL -o cuenv \
-  "https://github.com/cuenv/cuenv/releases/latest/download/${ASSET}"
+  "https://github.com/cuenv/cuenv/releases/download/${VERSION}/${ASSET}"
 
 chmod +x cuenv
 sudo mv cuenv /usr/local/bin/cuenv
