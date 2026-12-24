@@ -534,7 +534,7 @@ provider. The full flag set (verified against
 | `--dry-run` | Show what would run without executing. |
 | `--plan-format <lines\|json>` | With `--dry-run`, write the selected task names (`lines`, one per line) or the selection per project (`json`). Requires `--dry-run`; write a file with `--output`. |
 | `-e, --environment <NAME>` | Environment used for secret resolution. |
-| `--path <PATH>` / `--package <PACKAGE>` | CUE directory and package (default `.` / `cuenv`). |
+| `--path <PATH>` / `--package <PACKAGE>` | CUE directory and package (default `.` / `cuenv`). CI reads the `cuenv` package only; another value is an error. |
 
 ```bash
 # Run the default pipeline locally.

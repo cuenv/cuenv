@@ -286,6 +286,13 @@ fn load_ci_projects(path_filter: Option<&str>) -> Result<Option<DiscoveredCiProj
     let module = discovery::evaluate_module_from_cwd()?;
     let project_count = module.project_count();
     if project_count == 0 {
+        // A project named on the command line that cannot be found is an
+        // error: success would claim a run of something never evaluated.
+        if let Some(named) = path_filter.filter(|filter| *filter != ".") {
+            return Err(cuenv_core::Error::configuration(format!(
+                "No CI project found at --path {named}: the module has no cuenv projects"
+            )));
+        }
         tracing::info!("No cuenv projects discovered; skipping CI run.");
         return Ok(None);
     }
@@ -330,6 +337,14 @@ fn load_ci_projects(path_filter: Option<&str>) -> Result<Option<DiscoveredCiProj
     };
 
     if projects.is_empty() {
+        // The same holds for a named path that matches no project of a module
+        // that has some: nothing was evaluated, so nothing may succeed.
+        if let Some(named) = path_filter.filter(|filter| *filter != ".") {
+            return Err(cuenv_core::Error::configuration(format!(
+                "No CI project found at --path {named}: no cuenv project is at or under it \
+                 (a project is found by its `package` clause and `env.cue`)"
+            )));
+        }
         tracing::info!(
             filter = path_filter.unwrap_or("."),
             "No projects under path filter; skipping"

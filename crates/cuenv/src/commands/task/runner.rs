@@ -75,7 +75,7 @@ pub(super) async fn execute_with_rich_tui(
 
     // Run TUI and task execution concurrently
     // Note: TUI run() is blocking (uses crossterm::event::poll), so we spawn_blocking
-    let tui_handle = tokio::task::spawn_blocking(move || tui.run());
+    let mut tui_handle = tokio::task::spawn_blocking(move || tui.run());
 
     // Wait for TUI to signal it's ready before starting task execution.
     // This prevents a race condition where early events are missed.
@@ -86,11 +86,28 @@ pub(super) async fn execute_with_rich_tui(
         ));
     }
 
-    // Execute tasks
-    let results = executor.execute_graph(task_graph).await?;
+    // Execute tasks. An error here must not return before the completion
+    // event and the join below: the display loop would be left running, and
+    // the terminal in raw mode, until the user found the right key.
+    //
+    // The display loop ends on its own before the run does only when the user
+    // force-quits (Ctrl+C is a key press in raw mode, not a signal). That is
+    // an interrupt: it stops the tasks the way a Ctrl-C at the process does.
+    let execution = tokio::select! {
+        result = executor.execute_graph(task_graph) => result,
+        early = &mut tui_handle => {
+            if let Ok(Err(error)) = early {
+                tracing::warn!(%error, "TUI ended before the tasks finished");
+            }
+            cuenv_events::emit_command_completed!("task", false, 0_u64);
+            return Err(stop_tasks_after_early_exit().await);
+        }
+    };
 
     // Determine overall success
-    let all_succeeded = results.iter().all(|r| r.success);
+    let all_succeeded = execution
+        .as_ref()
+        .is_ok_and(|results| results.iter().all(|r| r.success));
 
     // Emit completion event so the TUI knows execution is done.
     // This must happen BEFORE the event bus sender is dropped.
@@ -124,6 +141,7 @@ pub(super) async fn execute_with_rich_tui(
     }
 
     // Check for failures
+    let results = execution?;
     if let Some(failed) = results.iter().find(|r| !r.success) {
         return Err(cuenv_core::Error::configuration(
             cuenv_task_exec::executor::summarize_task_failure(failed, TASK_FAILURE_SNIPPET_LINES),
@@ -134,6 +152,26 @@ pub(super) async fn execute_with_rich_tui(
     Ok(format!(
         "Task '{task_name}' completed successfully in TUI mode"
     ))
+}
+
+/// The display ended while tasks were still running: stop them as an
+/// interrupt does, by raising SIGINT at this process so the one interrupt
+/// path stops the tasks, runs the cleanups due and exits with the interrupt
+/// status. Where that is not possible, the caller's return drops the run,
+/// which ends its child processes.
+async fn stop_tasks_after_early_exit() -> cuenv_core::Error {
+    #[cfg(unix)]
+    {
+        if rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::INT)
+            .is_ok()
+        {
+            // The interrupt path ends the process; this wait is its bound.
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    }
+    cuenv_core::Error::configuration(
+        "Interrupted: the task display was closed before the tasks finished",
+    )
 }
 
 #[derive(Clone, Copy)]

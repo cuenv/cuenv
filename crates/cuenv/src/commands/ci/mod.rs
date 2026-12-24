@@ -25,6 +25,9 @@ pub use args::{CiArgs, ExportFormat};
 
 use cuenv_core::Result;
 
+/// The only package CI evaluates.
+const DEFAULT_CI_PACKAGE: &str = "cuenv";
+
 /// Execute CI command based on arguments.
 ///
 /// Routes to either:
@@ -35,6 +38,16 @@ use cuenv_core::Result;
 ///
 /// Returns error if pipeline execution fails, export fails, or configuration is invalid.
 pub async fn execute_ci(args: CiArgs) -> Result<()> {
+    // Discovery, configuration, imports, triggers and the generated workflows
+    // all read the `cuenv` package, so no other package can be honoured.
+    // Refuse it before anything is selected, run or written, rather than run
+    // the `cuenv` projects while saying another package was asked for.
+    if args.package != DEFAULT_CI_PACKAGE {
+        return Err(cuenv_core::Error::configuration(format!(
+            "`cuenv ci` evaluates the `{DEFAULT_CI_PACKAGE}` package only; `--package {}` is not supported",
+            args.package
+        )));
+    }
     // Harden any inherited --report-fd immediately before CUE evaluation,
     // autosync recovery, hooks, or tasks can spawn child processes.
     #[cfg(unix)]
