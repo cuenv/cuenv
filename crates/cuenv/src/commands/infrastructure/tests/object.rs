@@ -1267,3 +1267,242 @@ async fn migration_refuses_an_incomplete_target_inventory_before_writes() {
         );
     }
 }
+
+// ---------------------------------------------------------------------
+// A signal that arrives while a command is changing state.
+// ---------------------------------------------------------------------
+
+/// Run `action`, and deliver one interrupt signal while its first request
+/// matching `method` and `key` is held at the server; then let it go. This is
+/// how a Ctrl-C lands in the middle of a command's writes.
+async fn interrupted_at(
+    server: &FakeS3,
+    harness: &Harness,
+    request: (&str, &str),
+    action: InfrastructureAction,
+) -> Result<(), crate::cli::CliError> {
+    use std::time::Duration;
+
+    let mut held = server.pause_next(request.0, request.1, BarrierPosition::BeforeApply);
+    let signal = async {
+        held.reached(Duration::from_secs(10)).await.unwrap();
+        harness._signals.send(()).unwrap();
+        // The signal watcher runs on its own task.
+        while !harness.interrupts.is_requested() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        held.release(Duration::from_secs(10)).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(harness.run(action), signal);
+    result
+}
+
+async fn two_versions(harness: &Harness) -> u64 {
+    for resource in ["random_pet.pet", "random_pet.cat"] {
+        seed(
+            harness.store.as_ref(),
+            &harness.tenant,
+            SeedResources {
+                writer: &harness.instance,
+                resources: &[resource],
+            },
+        )
+        .await;
+    }
+    harness
+        .store
+        .object_features()
+        .unwrap()
+        .history(&harness.tenant)
+        .await
+        .unwrap()[0]
+        .serial
+}
+
+#[tokio::test]
+async fn a_restore_interrupted_midway_still_finishes_and_releases_its_lock() {
+    let server = FakeS3::start().await.unwrap();
+    let harness = harness(&server);
+    let first = two_versions(&harness).await;
+
+    let error = interrupted_at(
+        &server,
+        &harness,
+        ("PUT", "state.json"),
+        InfrastructureAction::State(StateAction::Restore {
+            serial: Some(first),
+            confirmation: ConfirmationPolicy::AssumeYes,
+        }),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(
+        crate::cli::error_code_for(&error),
+        "infrastructure_interrupted"
+    );
+    assert!(error.to_string().contains("finished and was recorded"), "{error}");
+    assert_eq!(
+        harness.current_lock().await,
+        None,
+        "the restore's lock was released, not left behind"
+    );
+    let restored: Vec<String> = harness
+        .store
+        .list(&harness.tenant)
+        .await
+        .unwrap()
+        .iter()
+        .map(|record| record.address.to_string())
+        .collect();
+    assert_eq!(restored, ["random_pet.pet"], "the restore was applied whole");
+}
+
+#[tokio::test]
+async fn a_rename_interrupted_midway_still_moves_all_of_the_state() {
+    let server = FakeS3::start().await.unwrap();
+    let harness = harness(&server);
+    let old = TenantKey::try_new(MODULE, "old").unwrap();
+    seed(
+        harness.store.as_ref(),
+        &old,
+        SeedResources {
+            writer: &harness.instance,
+            resources: &["random_pet.pet"],
+        },
+    )
+    .await;
+
+    let error = interrupted_at(
+        &server,
+        &harness,
+        ("PUT", "state.json"),
+        InfrastructureAction::State(StateAction::Rename(RenameSource {
+            project: Some("old".into()),
+            package: None,
+            environment: SourceEnvironment::Selected,
+        })),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(
+        crate::cli::error_code_for(&error),
+        "infrastructure_interrupted"
+    );
+    assert!(error.to_string().contains("finished and was recorded"), "{error}");
+    assert_eq!(harness.current_lock().await, None, "the target is unlocked");
+    assert_eq!(harness.store.current_lock(&old).await.unwrap(), None);
+    assert_eq!(harness.store.list(&harness.tenant).await.unwrap().len(), 1);
+    let moved = harness.store.list(&old).await.unwrap_err().to_string();
+    assert!(moved.contains("moved to"), "{moved}");
+}
+
+#[tokio::test]
+async fn an_unlock_interrupted_before_its_release_still_releases() {
+    let server = FakeS3::start().await.unwrap();
+    let harness = harness(&server);
+    let lock = StateLock::generate();
+    harness
+        .store
+        .acquire_lock(
+            &harness.tenant,
+            &LockRequest {
+                lock: &lock,
+                holder: "another run",
+                instance: Some(&harness.instance),
+            },
+        )
+        .await
+        .unwrap();
+
+    // The signal lands while the command is still reading the lock, before
+    // its release has been sent.
+    let error = interrupted_at(
+        &server,
+        &harness,
+        ("GET", "state.json"),
+        InfrastructureAction::Unlock {
+            lock_identifier: Some(lock.lock_identifier.clone()),
+            scope: UnlockScope::default(),
+            fence: FenceRelease::Refuse,
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(
+        crate::cli::error_code_for(&error),
+        "infrastructure_interrupted"
+    );
+    assert_eq!(harness.current_lock().await, None, "the lock is gone");
+}
+
+#[tokio::test]
+async fn an_interrupted_migration_stops_between_tenants_and_a_rerun_finishes() {
+    let server = FakeS3::start().await.unwrap();
+    let harness = Harness::new(OutputFormat::Json, Script::Line("yes"));
+    let prod = TenantKey::with_environment(MODULE, "app", "Prod").unwrap();
+    let writer = ProjectInstance::try_new("deploy/app", "cuenv").unwrap();
+    for (tenant, resource) in [(&harness.tenant, "random_pet.pet"), (&prod, "random_pet.fox")] {
+        seed(
+            harness.store.as_ref(),
+            tenant,
+            SeedResources {
+                writer: &writer,
+                resources: &[resource],
+            },
+        )
+        .await;
+    }
+
+    // The signal lands while the first tenant's state is being copied.
+    let mut held = server.pause_next("PUT", "state.json", BarrierPosition::BeforeApply);
+    let signal = async {
+        use std::time::Duration;
+        held.reached(Duration::from_secs(10)).await.unwrap();
+        harness._signals.send(()).unwrap();
+        while !harness.interrupts.is_requested() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        held.release(Duration::from_secs(10)).await.unwrap();
+    };
+    let (stopped, ()) = tokio::join!(
+        run_migrating(&harness, &server, migrate(MigrationDirection::Forward)),
+        signal,
+    );
+    let error = stopped.unwrap_err();
+    assert_eq!(
+        crate::cli::error_code_for(&error),
+        "infrastructure_interrupted"
+    );
+    let message = error.to_string();
+    assert!(message.contains("1 of 2 done and recorded"), "{message}");
+    assert!(
+        error.help().unwrap().contains("again with the same arguments"),
+        "{:?}",
+        error.help()
+    );
+
+    // One tenant is copied whole and fenced; the other was never started.
+    let target = object_store(&server, "cuenv");
+    let copied = [&harness.tenant, &prod]
+        .into_iter()
+        .map(|tenant| (tenant, target.list(tenant)))
+        .collect::<Vec<_>>();
+    let mut done = 0;
+    for (tenant, listing) in copied {
+        if listing.await.is_ok_and(|records| records.len() == 1) {
+            done += 1;
+            let fence = harness.store.current_lock(tenant).await.unwrap().unwrap();
+            assert!(fence.identifier().unwrap().starts_with("migrated-"));
+        } else {
+            assert_eq!(
+                harness.store.current_lock(tenant).await.unwrap(),
+                None,
+                "a tenant that was not started is not fenced"
+            );
+        }
+    }
+    assert_eq!(done, 1);
+}
