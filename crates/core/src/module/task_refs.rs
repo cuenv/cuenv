@@ -108,12 +108,12 @@ impl TaskRefContext<'_> {
                 }
             }
             Value::Array(_) => {
-                *value = named_reference(name, kind);
+                *value = named_reference(&name, kind);
             }
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)
                 if shape == TaskRefShape::ArrayElement =>
             {
-                *value = named_reference(name, kind);
+                *value = named_reference(&name, kind);
             }
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
         }
@@ -148,7 +148,7 @@ fn child_path(parent: &str, child: &str) -> String {
 }
 
 /// A dependency value that is its name, and what the name is of when known.
-fn named_reference(name: String, kind: Option<&str>) -> Value {
+fn named_reference(name: &str, kind: Option<&str>) -> Value {
     match kind {
         Some(kind) => serde_json::json!({ "_name": name, "_kind": kind }),
         None => serde_json::json!({ "_name": name }),

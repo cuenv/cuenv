@@ -1341,7 +1341,10 @@ async fn a_restore_interrupted_midway_still_finishes_and_releases_its_lock() {
         crate::cli::error_code_for(&error),
         "infrastructure_interrupted"
     );
-    assert!(error.to_string().contains("finished and was recorded"), "{error}");
+    assert!(
+        error.to_string().contains("finished and was recorded"),
+        "{error}"
+    );
     assert_eq!(
         harness.current_lock().await,
         None,
@@ -1355,7 +1358,11 @@ async fn a_restore_interrupted_midway_still_finishes_and_releases_its_lock() {
         .iter()
         .map(|record| record.address.to_string())
         .collect();
-    assert_eq!(restored, ["random_pet.pet"], "the restore was applied whole");
+    assert_eq!(
+        restored,
+        ["random_pet.pet"],
+        "the restore was applied whole"
+    );
 }
 
 #[tokio::test]
@@ -1390,7 +1397,10 @@ async fn a_rename_interrupted_midway_still_moves_all_of_the_state() {
         crate::cli::error_code_for(&error),
         "infrastructure_interrupted"
     );
-    assert!(error.to_string().contains("finished and was recorded"), "{error}");
+    assert!(
+        error.to_string().contains("finished and was recorded"),
+        "{error}"
+    );
     assert_eq!(harness.current_lock().await, None, "the target is unlocked");
     assert_eq!(harness.store.current_lock(&old).await.unwrap(), None);
     assert_eq!(harness.store.list(&harness.tenant).await.unwrap().len(), 1);
@@ -1444,7 +1454,10 @@ async fn an_interrupted_migration_stops_between_tenants_and_a_rerun_finishes() {
     let harness = Harness::new(OutputFormat::Json, Script::Line("yes"));
     let prod = TenantKey::with_environment(MODULE, "app", "Prod").unwrap();
     let writer = ProjectInstance::try_new("deploy/app", "cuenv").unwrap();
-    for (tenant, resource) in [(&harness.tenant, "random_pet.pet"), (&prod, "random_pet.fox")] {
+    for (tenant, resource) in [
+        (&harness.tenant, "random_pet.pet"),
+        (&prod, "random_pet.fox"),
+    ] {
         seed(
             harness.store.as_ref(),
             tenant,
@@ -1479,7 +1492,10 @@ async fn an_interrupted_migration_stops_between_tenants_and_a_rerun_finishes() {
     let message = error.to_string();
     assert!(message.contains("1 of 2 done and recorded"), "{message}");
     assert!(
-        error.help().unwrap().contains("again with the same arguments"),
+        error
+            .help()
+            .unwrap()
+            .contains("again with the same arguments"),
         "{:?}",
         error.help()
     );

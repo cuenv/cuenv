@@ -384,10 +384,7 @@ pub(super) fn interrupted_between(progress: &Progress<'_>) -> CliError {
 /// finished: its change is complete and recorded, but the run was
 /// interrupted and exits like any other interrupted run.
 #[must_use]
-pub(super) fn interrupted_after_state_change(
-    operation: &str,
-    invocation: &Invocation,
-) -> CliError {
+pub(super) fn interrupted_after_state_change(operation: &str, invocation: &Invocation) -> CliError {
     CliError::infrastructure(
         format!("interrupted while `{operation}` was running; it finished and was recorded"),
         Some(format!(

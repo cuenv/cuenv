@@ -81,85 +81,147 @@ fn test_can_handle_github_with_path() {
 }
 
 // ==========================================================================
-// tool_cache_dir tests
+// cache entry tests
 // ==========================================================================
 
-#[test]
-fn test_tool_cache_dir() {
-    let temp_dir = TempDir::new().unwrap();
-    let options = ToolOptions::new().with_cache_dir(temp_dir.path().to_path_buf());
-
-    let cache_dir = GitHubToolProvider::tool_cache_dir(&options, "mytool", "1.2.3");
-
-    assert!(cache_dir.ends_with("github/mytool/1.2.3"));
-    assert!(cache_dir.starts_with(temp_dir.path()));
-}
-
-#[test]
-fn test_tool_cache_dir_different_versions() {
-    let temp_dir = TempDir::new().unwrap();
-    let options = ToolOptions::new().with_cache_dir(temp_dir.path().to_path_buf());
-
-    let cache_v1 = GitHubToolProvider::tool_cache_dir(&options, "tool", "1.0.0");
-    let cache_v2 = GitHubToolProvider::tool_cache_dir(&options, "tool", "2.0.0");
-
-    assert_ne!(cache_v1, cache_v2);
-    assert!(cache_v1.ends_with("1.0.0"));
-    assert!(cache_v2.ends_with("2.0.0"));
-}
-
-// ==========================================================================
-// library path routing tests
-// ==========================================================================
-
-#[test]
-fn test_cache_targets_from_source_uses_lib_for_library_extract() {
-    let temp_dir = TempDir::new().unwrap();
-    let options = ToolOptions::new().with_cache_dir(temp_dir.path().to_path_buf());
-
-    let resolved = ResolvedTool {
+fn resolved_from(asset: &str, extract: Vec<ToolExtract>, platform: Platform) -> ResolvedTool {
+    ResolvedTool {
         name: "foundationdb".to_string(),
         version: "7.3.63".to_string(),
-        platform: Platform::new(Os::Darwin, Arch::Arm64),
+        platform,
         source: ToolSource::GitHub {
             repo: "apple/foundationdb".to_string(),
             tag: "7.3.63".to_string(),
-            asset: "FoundationDB-7.3.63_arm64.pkg".to_string(),
-            extract: vec![ToolExtract::Lib {
-                path: "libfdb_c.dylib".to_string(),
-                env: None,
+            asset: asset.to_string(),
+            extract,
+        },
+    }
+}
+
+fn arm_mac() -> Platform {
+    Platform::new(Os::Darwin, Arch::Arm64)
+}
+
+/// Put `contents` where a fetch of `resolved` would have, as an executable.
+fn fetched_like(resolved: &ResolvedTool, options: &ToolOptions, contents: &[u8]) {
+    let entry = GitHubToolProvider::cache_entry(resolved, options);
+    let binary = entry.dir().join("bin").join(&resolved.name);
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, contents).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    entry
+        .commit(
+            &[cuenv_tool_runtime::ProducedFile {
+                path: &binary,
+                executable: true,
             }],
-        },
-    };
-
-    let target = GitHubToolProvider::cache_targets_from_source(&resolved, &options)
-        .into_iter()
-        .next()
+            None,
+        )
         .unwrap();
-    assert!(target.ends_with("github/foundationdb/7.3.63/lib/libfdb_c.dylib"));
 }
 
 #[test]
-fn test_cache_targets_from_source_uses_bin_for_default_extract() {
+fn test_cache_entry_layout_is_per_tool_version_and_source() {
     let temp_dir = TempDir::new().unwrap();
     let options = ToolOptions::new().with_cache_dir(temp_dir.path().to_path_buf());
+    let resolved = resolved_from("a.pkg", vec![], arm_mac());
 
-    let resolved = ResolvedTool {
-        name: "foundationdb".to_string(),
-        version: "7.3.63".to_string(),
-        platform: Platform::new(Os::Darwin, Arch::Arm64),
-        source: ToolSource::GitHub {
-            repo: "apple/foundationdb".to_string(),
-            tag: "7.3.63".to_string(),
-            asset: "FoundationDB-7.3.63_arm64.pkg".to_string(),
-            extract: vec![],
-        },
-    };
-    let target = GitHubToolProvider::cache_targets_from_source(&resolved, &options)
-        .into_iter()
-        .next()
-        .unwrap();
-    assert!(target.ends_with("github/foundationdb/7.3.63/bin/foundationdb"));
+    let entry = GitHubToolProvider::cache_entry(&resolved, &options);
+
+    assert!(
+        entry
+            .dir()
+            .starts_with(temp_dir.path().join("github/foundationdb/7.3.63"))
+    );
+    assert_ne!(
+        entry.dir(),
+        GitHubToolProvider::cache_entry(&resolved_from("b.pkg", vec![], arm_mac()), &options).dir()
+    );
+    assert_ne!(
+        entry.dir(),
+        GitHubToolProvider::cache_entry(
+            &resolved_from("a.pkg", vec![], Platform::new(Os::Linux, Arch::X86_64)),
+            &options
+        )
+        .dir()
+    );
+}
+
+#[test]
+fn a_cache_hit_needs_this_source_and_platform() {
+    let temp_dir = TempDir::new().unwrap();
+    let options = ToolOptions::new().with_cache_dir(temp_dir.path().to_path_buf());
+    let provider = GitHubToolProvider::new();
+    let resolved = resolved_from("a.pkg", vec![], arm_mac());
+    assert!(!provider.is_cached(&resolved, &options));
+
+    fetched_like(&resolved, &options, b"binary");
+    assert!(provider.is_cached(&resolved, &options));
+
+    // The same name and version from another asset, another platform, or a
+    // lockfile that now names another repository is a different tool.
+    assert!(!provider.is_cached(&resolved_from("b.pkg", vec![], arm_mac()), &options));
+    assert!(!provider.is_cached(
+        &resolved_from("a.pkg", vec![], Platform::new(Os::Linux, Arch::Arm64)),
+        &options
+    ));
+    let mut other_repository = resolved.clone();
+    if let ToolSource::GitHub { repo, .. } = &mut other_repository.source {
+        *repo = "someone/else".to_string();
+    }
+    assert!(!provider.is_cached(&other_repository, &options));
+}
+
+#[test]
+fn a_cache_hit_is_refused_for_what_is_not_an_executable_file() {
+    let temp_dir = TempDir::new().unwrap();
+    let options = ToolOptions::new().with_cache_dir(temp_dir.path().to_path_buf());
+    let provider = GitHubToolProvider::new();
+    let resolved = resolved_from("a.pkg", vec![], arm_mac());
+    fetched_like(&resolved, &options, b"binary");
+    let binary = GitHubToolProvider::cache_entry(&resolved, &options)
+        .dir()
+        .join("bin")
+        .join("foundationdb");
+
+    // Files the old layout left, or a directory where the binary was.
+    std::fs::remove_file(&binary).unwrap();
+    std::fs::create_dir(&binary).unwrap();
+    assert!(!provider.is_cached(&resolved, &options));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cache_hit_is_refused_when_the_binary_lost_its_executable_bit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = TempDir::new().unwrap();
+    let options = ToolOptions::new().with_cache_dir(temp_dir.path().to_path_buf());
+    let provider = GitHubToolProvider::new();
+    let resolved = resolved_from("a.pkg", vec![], arm_mac());
+    fetched_like(&resolved, &options, b"binary");
+    let binary = GitHubToolProvider::cache_entry(&resolved, &options)
+        .dir()
+        .join("bin")
+        .join("foundationdb");
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!provider.is_cached(&resolved, &options));
+}
+
+#[test]
+fn files_at_the_old_layout_are_not_a_hit() {
+    let temp_dir = TempDir::new().unwrap();
+    let options = ToolOptions::new().with_cache_dir(temp_dir.path().to_path_buf());
+    let provider = GitHubToolProvider::new();
+    let resolved = resolved_from("a.pkg", vec![], arm_mac());
+    let old = temp_dir.path().join("github/foundationdb/7.3.63/bin");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("foundationdb"), b"whatever was there").unwrap();
+    assert!(!provider.is_cached(&resolved, &options));
 }
 
 // ==========================================================================
@@ -517,11 +579,8 @@ fn test_is_cached_cached() {
         },
     };
 
-    // Create the cached file
-    let cache_dir = GitHubToolProvider::tool_cache_dir(&options, "mytool", "1.0.0");
-    let bin_dir = cache_dir.join("bin");
-    std::fs::create_dir_all(&bin_dir).unwrap();
-    std::fs::write(bin_dir.join("mytool"), b"binary").unwrap();
+    // What a fetch of this source leaves behind.
+    fetched_like(&resolved, &options, b"binary");
 
     assert!(provider.is_cached(&resolved, &options));
 }
@@ -547,10 +606,20 @@ fn test_is_cached_library_path_uses_lib_directory() {
         },
     };
 
-    let cache_dir = GitHubToolProvider::tool_cache_dir(&options, "foundationdb", "7.3.63");
-    let lib_dir = cache_dir.join("lib");
-    std::fs::create_dir_all(&lib_dir).unwrap();
-    std::fs::write(lib_dir.join("libfdb_c.dylib"), b"library").unwrap();
+    let entry = GitHubToolProvider::cache_entry(&resolved, &options);
+    let library = entry.dir().join("lib").join("libfdb_c.dylib");
+    std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+    std::fs::write(&library, b"library").unwrap();
+    assert!(!provider.is_cached(&resolved, &options), "no marker yet");
+    entry
+        .commit(
+            &[cuenv_tool_runtime::ProducedFile {
+                path: &library,
+                executable: false,
+            }],
+            None,
+        )
+        .unwrap();
 
     assert!(provider.is_cached(&resolved, &options));
 }
