@@ -311,7 +311,7 @@ shutdown: {
 
 ### Logs
 
-`logs` shapes the multiplexed output. `prefix` defaults to the service name; `color` is an optional ANSI hint the renderer may honour. `persist` defaults to `true`, writing each service's output to `.cuenv/run/<project>/logs/<svc>.log` — which is exactly what `cuenv logs` reads.
+`logs` shapes the multiplexed output. `prefix` defaults to the service name; `color` is an optional ANSI hint the renderer may honour. `persist` defaults to `true`, writing each service's output to `.cuenv/run/<project>/logs/<svc>.log` — which is exactly what `cuenv logs` reads. Registered secret values are replaced with `[REDACTED]` before a line is written, so the file never holds a resolved secret; `persist: false` writes nothing at all, and live output still goes through the same redaction.
 
 ```cue
 logs: {
