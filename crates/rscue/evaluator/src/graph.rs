@@ -183,6 +183,9 @@ pub struct Conjunct {
     pub caller_env: Option<EnvId>,
 }
 
+/// How the message of a regular expression that does not compile starts.
+pub(crate) const INVALID_REGEX: &str = "invalid regex ";
+
 fn global_compile_regex(pattern: &str) -> Result<Regex, String> {
     static GLOBAL_REGEX_CACHE: OnceLock<GlobalRegexCache> = OnceLock::new();
     let lock = GLOBAL_REGEX_CACHE.get_or_init(Default::default);
@@ -195,7 +198,7 @@ fn global_compile_regex(pattern: &str) -> Result<Regex, String> {
     }
     let translated = translate_re2_pattern(pattern);
     let compiled =
-        Regex::new(translated.as_ref()).map_err(|e| format!("invalid regex '{pattern}': {e}"));
+        Regex::new(translated.as_ref()).map_err(|e| format!("{INVALID_REGEX}'{pattern}': {e}"));
     lock.write()
         .unwrap_or_else(PoisonError::into_inner)
         .entry(pattern.to_string())

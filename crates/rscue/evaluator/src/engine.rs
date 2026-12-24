@@ -2998,7 +2998,7 @@ pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
     if state.eval_depth > 1024 {
         state.arena.vertex_mut(id).value = VertexValue::bottom(
             BottomKind::StructuralCycle,
-            "structural evaluation depth exceeded",
+            "evaluation nests more than 1024 levels deep: a structure that is too deep, or references that depend on each other through a disjunction",
             span,
         );
         state.arena.vertex_mut(id).state = EvalState::Evaluated;
@@ -7653,6 +7653,18 @@ fn apply_patterns_with_policies<R, B, C, CD, DR>(
                 default_resolver,
             });
             if test.is_bottom() {
+                // A pattern that is itself an error (a regular expression that
+                // does not compile) is not a pattern the label fails to match:
+                // every field it is tried against is that error.
+                if let VertexValue::Bottom(error) = &pat_val
+                    && error.kind == BottomKind::EvalError
+                    && error.message.starts_with(crate::graph::INVALID_REGEX)
+                {
+                    field.value = state
+                        .arena
+                        .alloc_val(VertexValue::Bottom(error.clone()), pat.span);
+                    break;
+                }
                 continue;
             }
             // A selector on an import resolves independently of the pattern's

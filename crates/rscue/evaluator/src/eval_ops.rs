@@ -2322,7 +2322,7 @@ where
             }
 
             for &av in &arg_vids {
-                materialize_vertex_with_policies(MaterializeVertexWithPoliciesArgs {
+                materialize_with_optional_fields(MaterializeVertexWithPoliciesArgs {
                     id: av,
                     depth: 0,
                     state,
@@ -2625,7 +2625,7 @@ where
                     span,
                 );
             }
-            closedness.apply_close(&mut val, &state.arena, span);
+            let val = close_value(val, state, closedness, span);
             state.arena.alloc_val(val, span)
         }
         UniverseSymbol::And => {
@@ -4720,6 +4720,98 @@ where
     pub cycle_detector: &'a5 mut CD,
     /// The `default_resolver` argument.
     pub default_resolver: &'a6 DR,
+}
+
+/// `close(value)`: a struct is closed, and so is each struct of a
+/// disjunction (`close(*{} | 0)` closes the default `{}`).
+fn close_value<R: StdlibRegistry, C: ClosednessPolicy>(
+    mut value: VertexValue,
+    state: &mut EngineState<'_, R>,
+    closedness: &C,
+    span: Span,
+) -> VertexValue {
+    let VertexValue::Disjunction(data) = &value else {
+        closedness.apply_close(&mut value, &state.arena, span);
+        return value;
+    };
+    let mut closed = (**data).clone();
+    let mut default_vertex = None;
+    for branch in &mut closed.variants {
+        let original = branch.vertex;
+        let inner = state.arena.vertex(original).value.clone();
+        let inner = close_value(inner, state, closedness, span);
+        branch.vertex = state.arena.alloc_val(inner, span);
+        if closed.default_vertex == Some(original) {
+            default_vertex = Some(branch.vertex);
+        }
+    }
+    if closed.default_vertex.is_some() {
+        closed.default_vertex = default_vertex;
+    }
+    VertexValue::Disjunction(Arc::new(closed))
+}
+
+/// Materializes `id` and also evaluates the optional fields (`x?: int`) below
+/// it. A schema handed to a validating builtin (`json.Validate`,
+/// `list.MatchN`) is read field by field, optional ones included; materializing
+/// leaves those unevaluated, which makes `x?: int` accept anything.
+#[allow(clippy::too_many_arguments)]
+pub fn materialize_with_optional_fields<R, B, C, CD, DR>(
+    MaterializeVertexWithPoliciesArgs {
+        id,
+        depth,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    }: MaterializeVertexWithPoliciesArgs<'_, '_, '_, '_, '_, '_, '_, R, B, C, CD, DR>,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    materialize_vertex_with_policies(MaterializeVertexWithPoliciesArgs {
+        id,
+        depth,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    });
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = vec![id];
+    while let Some(vertex) = pending.pop() {
+        if !seen.insert(vertex) {
+            continue;
+        }
+        match state.arena.vertex(vertex).value.clone() {
+            VertexValue::Struct(data) => {
+                for slot in &data.fields {
+                    if slot.constraint == FieldConstraint::Optional {
+                        materialize_vertex_with_policies(MaterializeVertexWithPoliciesArgs {
+                            id: slot.value,
+                            depth: depth + 1,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        });
+                    }
+                    pending.push(slot.value);
+                }
+            }
+            VertexValue::List(list) => pending.extend(list.elems.iter().copied()),
+            _ => {}
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
