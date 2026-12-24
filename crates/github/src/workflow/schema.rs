@@ -721,20 +721,8 @@ mod tests {
         assert!(yaml.contains("- build"));
     }
 
-    fn tag_workflow(with_input: bool) -> Workflow {
-        let mut dispatch = WorkflowDispatchTrigger::default();
-        if with_input {
-            dispatch.inputs.insert(
-                "tag_name".to_string(),
-                WorkflowInput {
-                    description: "Tag to release".to_string(),
-                    required: Some(true),
-                    default: None,
-                    input_type: Some("string".to_string()),
-                    options: None,
-                },
-            );
-        }
+    /// A release workflow with a manual trigger and no inputs.
+    fn workflow_without_tag_input() -> Workflow {
         let job = Job {
             permissions: None,
             name: None,
@@ -763,7 +751,7 @@ mod tests {
             name: "release".to_string(),
             run_name: None,
             on: WorkflowTriggers {
-                workflow_dispatch: Some(dispatch),
+                workflow_dispatch: Some(WorkflowDispatchTrigger::default()),
                 ..Default::default()
             },
             concurrency: None,
@@ -773,9 +761,30 @@ mod tests {
         }
     }
 
+    /// A release workflow whose manual trigger declares the `tag_name` input.
+    fn tag_workflow() -> Workflow {
+        let mut workflow = workflow_without_tag_input();
+        workflow
+            .on
+            .workflow_dispatch
+            .get_or_insert_with(WorkflowDispatchTrigger::default)
+            .inputs
+            .insert(
+                "tag_name".to_string(),
+                WorkflowInput {
+                    description: "Tag to release".to_string(),
+                    required: Some(true),
+                    default: None,
+                    input_type: Some("string".to_string()),
+                    options: None,
+                },
+            );
+        workflow
+    }
+
     #[test]
     fn a_manual_run_checks_out_and_names_the_tag_it_was_given() {
-        let mut workflow = tag_workflow(true);
+        let mut workflow = tag_workflow();
         workflow.pin_manual_tag();
         let steps = &workflow.jobs["publish"].steps;
 
@@ -795,7 +804,7 @@ mod tests {
 
     #[test]
     fn a_workflow_without_a_tag_input_is_left_alone() {
-        let mut workflow = tag_workflow(false);
+        let mut workflow = workflow_without_tag_input();
         workflow.pin_manual_tag();
         let steps = &workflow.jobs["publish"].steps;
 
