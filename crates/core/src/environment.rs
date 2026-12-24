@@ -13,7 +13,7 @@ pub use cuenv_manifest::environment::{EnvPart, EnvSelection, EnvValue, EnvValueS
 pub use cuenv_manifest::scoped::{ScopeSelection, ScopedConflict, ScopedValue};
 pub use cuenv_secrets::is_withheld_env as is_withheld;
 
-use crate::secrets::SecretExt;
+use crate::secrets::{ResolveWithheld, SecretExt};
 
 /// Secret-resolution extension methods for [`EnvValue`].
 ///
@@ -737,7 +737,13 @@ impl Environment {
                 let secret = secret.clone();
                 let withheld_env = Arc::clone(&withheld_env);
                 join_set.spawn(async move {
-                    let value = secret.resolve_withheld(registry, &withheld_env).await?;
+                    let value = secret
+                        .resolve_withheld(ResolveWithheld {
+                            registry,
+                            withheld_env: &withheld_env,
+                            name: &key,
+                        })
+                        .await?;
                     Ok::<_, crate::Error>((key, part_idx, value))
                 });
             }
