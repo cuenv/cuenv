@@ -83,12 +83,8 @@ out: _empty & {extra: "extra"}"#,
     )
     .expect_err("extra is not allowed by the closed default");
     // A struct that is allowed passes, and so does the non-struct arm.
-    let value = export(
-        r#"a: close(*{x: 1} | 0)
-b: a & {x: 1}
-c: a & 0"#,
-    )
-    .expect("allowed values unify");
+    let value =
+        export("a: close(*{x: 1} | 0)\nb: a & {x: 1}\nc: a & 0").expect("allowed values unify");
     assert_eq!(value["b"], serde_json::json!({"x": 1}));
     assert_eq!(value["c"], serde_json::json!(0));
 }

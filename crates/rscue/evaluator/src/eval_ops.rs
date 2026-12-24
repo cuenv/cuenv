@@ -2611,7 +2611,7 @@ where
                 cycle_detector,
                 default_resolver,
             });
-            let mut val = state.arena.vertex(target).value.clone();
+            let val = state.arena.vertex(target).value.clone();
             if let VertexValue::Bottom(b) = val {
                 return state.arena.alloc_val(VertexValue::Bottom(b), span);
             }
