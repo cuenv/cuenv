@@ -1,0 +1,239 @@
+//! What a pipeline reads, as a manifest somebody else can compare changed
+//! files with.
+//!
+//! `cuenv ci` selects the tasks a change affects once it runs. A launcher
+//! that has the manifest of an earlier commit can tell beforehand, without a
+//! checkout, that a change affects none: no changed file is under one of the
+//! manifest's paths, and no `.cue` file changed in one of its directories.
+//! The manifest covers at least what [`crate::affected`] looks at, so where
+//! the two differ, it names more.
+
+use crate::affected::{CheckoutAnchors, collect_dag_tasks, node_dependency_names};
+use crate::compiler::input_filters;
+use crate::configuration::{ConfigurationSources, ProjectInstance};
+use cuenv_core::PlaceAnchor;
+use cuenv_core::manifest::{Project, Runtime};
+use cuenv_core::tasks::{InputPattern, Task, TaskNode};
+use cuenv_events::PipelineManifest;
+use cuenv_task_exec::TaskIndex;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::BuildHasher;
+use std::path::{Path, PathBuf};
+
+/// The version of the manifest's meaning. A reader that does not know it must
+/// not rely on the manifest.
+pub const MANIFEST_FORMAT: u32 = 1;
+
+/// The pipeline to describe, and where everything lies in the checkout.
+pub struct PipelineReads<'reads, S> {
+    /// The project whose pipeline it is.
+    pub project: &'reads Project,
+    /// The project's directory relative to the root of the checkout.
+    pub project_root: &'reads Path,
+    /// Every task the pipeline names.
+    pub pipeline_tasks: &'reads [String],
+    /// Where projects and the module lie in the checkout.
+    pub anchors: &'reads CheckoutAnchors<'reads, S>,
+    /// The root of the checkout.
+    pub checkout_root: &'reads Path,
+    /// The root of the CUE module.
+    pub module_root: &'reads Path,
+}
+
+impl<S: BuildHasher> PipelineReads<'_, S> {
+    /// Everything that can change what the pipeline runs or finds.
+    #[must_use]
+    pub fn manifest(&self) -> PipelineManifest {
+        let mut walk = Walk {
+            reads: self,
+            paths: BTreeSet::new(),
+            directories: BTreeSet::new(),
+            always_runs: None,
+            projects: HashSet::new(),
+            external: HashSet::new(),
+            indexes: HashMap::new(),
+        };
+        walk.configuration(self.project, self.project_root);
+        match TaskIndex::build(&self.project.tasks) {
+            Ok(index) => {
+                for name in collect_dag_tasks(self.pipeline_tasks, &index) {
+                    match index.resolve(&name) {
+                        Ok(entry) => walk.node(self.project_root, &name, &entry.node),
+                        Err(_) => walk.always(format!("task '{name}' does not resolve")),
+                    }
+                }
+            }
+            Err(error) => walk.always(format!("the project's tasks cannot be indexed: {error}")),
+        }
+        PipelineManifest {
+            format: MANIFEST_FORMAT,
+            cuenv_version: env!("CARGO_PKG_VERSION").to_string(),
+            always_runs: walk.always_runs,
+            paths: walk.paths.into_iter().collect(),
+            cue_directories: walk.directories.into_iter().collect(),
+        }
+    }
+}
+
+struct Walk<'reads, S> {
+    reads: &'reads PipelineReads<'reads, S>,
+    paths: BTreeSet<String>,
+    directories: BTreeSet<String>,
+    /// The first reason why no comparison can show the pipeline unaffected.
+    always_runs: Option<String>,
+    /// Projects whose configuration is in the manifest.
+    projects: HashSet<PathBuf>,
+    /// Tasks of other projects already walked, as `#project:task`.
+    external: HashSet<String>,
+    indexes: HashMap<String, Option<TaskIndex>>,
+}
+
+impl<S: BuildHasher> Walk<'_, S> {
+    fn always(&mut self, reason: String) {
+        self.always_runs.get_or_insert(reason);
+    }
+
+    /// Add what a project's configuration and its Nix runtime are read from.
+    fn configuration(&mut self, project: &Project, project_root: &Path) {
+        if !self.projects.insert(project_root.to_path_buf()) {
+            return;
+        }
+        let Some(module_prefix) = self.reads.anchors.module_root else {
+            self.always("the CUE module is not inside the checkout".to_string());
+            return;
+        };
+        self.paths
+            .insert(slashes(&module_prefix.join("cuenv.lock")));
+        match ConfigurationSources::load(ProjectInstance {
+            module_root: self.reads.module_root,
+            directory: &self.reads.checkout_root.join(project_root),
+            module_prefix,
+        }) {
+            Ok(sources) => {
+                self.paths.extend(sources.filters());
+                self.directories.extend(sources.directories().map(slashes));
+            }
+            Err(error) => self.always(error.to_string()),
+        }
+        self.nix_runtime(project, project_root);
+    }
+
+    /// Add the flake files a Nix runtime can resolve to: those of every
+    /// directory from the project up to the root of the checkout, since a
+    /// nearer flake would take over from the one in use.
+    fn nix_runtime(&mut self, project: &Project, project_root: &Path) {
+        let Some(Runtime::Nix(runtime)) = &project.runtime else {
+            return;
+        };
+        if !(runtime.flake.is_empty() || runtime.flake == ".") {
+            self.always(format!(
+                "nothing says which files the flake '{}' is made of",
+                runtime.flake
+            ));
+            return;
+        }
+        for directory in project_root.ancestors() {
+            for file in ["flake.nix", "flake.lock"] {
+                self.paths.insert(slashes(&directory.join(file)));
+            }
+        }
+    }
+
+    /// Add what the node `name` of the project in `project_root` reads, and
+    /// what the tasks of other projects it depends on read. Dependencies
+    /// within the project are the caller's.
+    fn node(&mut self, project_root: &Path, name: &str, node: &TaskNode) {
+        self.inputs(project_root, name, node);
+        for dependency in node_dependency_names(node) {
+            if dependency.starts_with('#') {
+                self.external(&dependency);
+            }
+        }
+    }
+
+    fn inputs(&mut self, project_root: &Path, name: &str, node: &TaskNode) {
+        match node {
+            TaskNode::Task(task) => self.task(project_root, name, task),
+            TaskNode::Group(group) => {
+                for (child, node) in &group.children {
+                    self.inputs(project_root, &format!("{name}.{child}"), node);
+                }
+            }
+            TaskNode::Sequence(steps) => {
+                for (index, node) in steps.iter().enumerate() {
+                    self.inputs(project_root, &format!("{name}[{index}]"), node);
+                }
+            }
+        }
+    }
+
+    fn task(&mut self, project_root: &Path, name: &str, task: &Task) {
+        let mut declared = false;
+        for pattern in task.input_patterns() {
+            declared = true;
+            if cuenv_core::unmatchable_pattern(pattern.path()).is_some() {
+                self.always(format!(
+                    "input '{pattern}' of task '{name}' cannot be compared with changed files"
+                ));
+                continue;
+            }
+            let directory = match pattern {
+                InputPattern::Project(_) => Some(project_root.to_path_buf()),
+                InputPattern::Anchored { anchor, .. } => self.reads.anchors.place(anchor),
+            };
+            match directory {
+                Some(directory) => self
+                    .paths
+                    .extend(input_filters(Some(&slashes(&directory)), pattern.path())),
+                None => self.always(format!(
+                    "input '{pattern}' of task '{name}' is not inside the checkout"
+                )),
+            }
+        }
+        // What a task reads from another task changes with that task, which
+        // it depends on.
+        if !declared && task.iter_task_output_names().next().is_none() {
+            self.always(format!("task '{name}' declares no inputs"));
+        }
+    }
+
+    /// Add what a task of another project reads, and what it depends on.
+    fn external(&mut self, reference: &str) {
+        if !self.external.insert(reference.to_string()) {
+            return;
+        }
+        let projects = self.reads.anchors.projects;
+        let found = reference
+            .strip_prefix('#')
+            .and_then(|rest| rest.split_once(':'))
+            .and_then(|(name, task)| {
+                let (root, project) = projects.get(name)?;
+                let index = self
+                    .indexes
+                    .entry(name.to_string())
+                    .or_insert_with(|| TaskIndex::build(&project.tasks).ok())
+                    .as_ref()?;
+                let node = index.resolve(task).ok()?.node.clone();
+                Some((name, root, project, node))
+            });
+        let Some((name, root, project, node)) = found else {
+            self.always(format!("dependency '{reference}' does not resolve"));
+            return;
+        };
+        self.configuration(project, root);
+        self.node(root, reference, &node);
+        for dependency in node_dependency_names(&node) {
+            if !dependency.starts_with('#') {
+                self.external(&format!("#{name}:{dependency}"));
+            }
+        }
+    }
+}
+
+fn slashes(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+#[cfg(test)]
+#[path = "reads_tests.rs"]
+mod tests;

@@ -93,6 +93,22 @@ impl ConfigurationSources {
         files.iter().any(|file| self.is_source(file))
     }
 
+    /// The directories in which a `.cue` file that is added, changed or
+    /// removed can change the configuration.
+    pub(crate) fn directories(&self) -> impl Iterator<Item = &Path> {
+        self.directories.iter().map(PathBuf::as_path)
+    }
+
+    /// The path filters of everything else that can: the module's `cue.mod`
+    /// and what `@embed` attributes read.
+    pub(crate) fn filters(&self) -> BTreeSet<String> {
+        let metadata = self.module_metadata.to_string_lossy();
+        std::iter::once(metadata.as_ref())
+            .chain(self.embeds.iter().map(String::as_str))
+            .flat_map(|path| crate::compiler::input_filters(None, path))
+            .collect()
+    }
+
     fn is_source(&self, file: &Path) -> bool {
         if file.starts_with(&self.module_metadata) {
             return true;

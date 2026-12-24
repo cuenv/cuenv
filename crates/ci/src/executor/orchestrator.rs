@@ -16,6 +16,7 @@ use crate::affected::{
 use crate::configuration::{ConfigurationSources, ProjectInstance};
 use crate::discovery;
 use crate::provider::{CIProvider, ChangedFiles};
+use crate::reads::PipelineReads;
 use crate::report::{
     ContextReport, PipelineReport, PipelineStatus, REPORT_SCHEMA_VERSION, ReportSelection,
     TaskReport,
@@ -460,6 +461,15 @@ async fn run_ci_projects(
         } else {
             ProjectScope::Discovered
         };
+        if !dry_run.is_dry_run() {
+            emit_pipeline_reads(&PipelineReadsRequest {
+                project_path,
+                config,
+                pipeline: specific_pipeline.unwrap_or(DEFAULT_PIPELINE),
+                discovered,
+                module_prefix: module_prefix.as_deref(),
+            });
+        }
         match plan_project_pipeline(ProjectPipelinePlanRequest {
             project_path,
             config,
@@ -1127,6 +1137,58 @@ struct PlannedGraph<'a> {
     tasks_to_run: &'a [String],
     project: &'a str,
     pipeline: &'a str,
+}
+
+struct PipelineReadsRequest<'request> {
+    project_path: &'request Path,
+    config: &'request Project,
+    pipeline: &'request str,
+    discovered: &'request DiscoveredCiProjects,
+    module_prefix: Option<&'request Path>,
+}
+
+/// Tell subscribers what the pipeline reads, whichever tasks this run selects
+/// and also when it selects none. A project outside the checkout has no place
+/// in the changed files' frame, so nothing is said about it; a pipeline the
+/// project does not have fails where it is planned.
+fn emit_pipeline_reads(request: &PipelineReadsRequest<'_>) {
+    let PipelineReadsRequest {
+        project_path,
+        config,
+        pipeline,
+        discovered,
+        module_prefix,
+    } = *request;
+    let Some(definition) = config.ci.as_ref().and_then(|ci| ci.pipelines.get(pipeline)) else {
+        return;
+    };
+    let Some(project_root) = discovered.frame.place(project_path) else {
+        return;
+    };
+    let pipeline_tasks: Vec<String> = definition
+        .flat_tasks()
+        .iter()
+        .map(|task| task.task_name().to_string())
+        .collect();
+    let manifest = PipelineReads {
+        project: config,
+        project_root: &project_root,
+        pipeline_tasks: &pipeline_tasks,
+        anchors: &CheckoutAnchors {
+            projects: &discovered.project_map,
+            module_root: module_prefix,
+        },
+        checkout_root: discovered.frame.root(),
+        module_root: &discovered.module_root,
+    }
+    .manifest();
+    let _ = cuenv_events::emit(cuenv_events::EventCategory::Ci(
+        cuenv_events::CiEvent::PipelineReads {
+            project: project_path.display().to_string(),
+            pipeline: pipeline.to_string(),
+            manifest,
+        },
+    ));
 }
 
 /// Tell subscribers which tasks the pipeline will run and what each waits

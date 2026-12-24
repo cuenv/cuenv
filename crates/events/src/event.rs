@@ -602,6 +602,15 @@ pub enum CiEvent {
         /// Every task of the graph, dependencies before their dependents.
         tasks: Vec<PlannedTask>,
     },
+    /// What a project's pipeline reads, whatever this run selects of it.
+    PipelineReads {
+        /// Project path.
+        project: String,
+        /// Pipeline name.
+        pipeline: String,
+        /// What it reads.
+        manifest: PipelineManifest,
+    },
     /// A project's pipeline finished.
     PipelineFinished {
         /// Project path.
@@ -631,6 +640,30 @@ pub struct PlannedTask {
     /// Whether the pipeline names it, rather than reaching it as a dependency.
     #[serde(default)]
     pub selected: bool,
+}
+
+/// What a pipeline reads, at one commit.
+///
+/// A later commit affects no task of the pipeline if `always_runs` is not
+/// set, no file that differs from this commit is under one of `paths`, and no
+/// `.cue` file differs in one of `cue_directories`. Every path is relative to
+/// the root of the checkout, with `/` between its segments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PipelineManifest {
+    /// The version of this description. A reader that does not know it must
+    /// not rely on the rest.
+    pub format: u32,
+    /// The cuenv version that wrote it.
+    pub cuenv_version: String,
+    /// Why no comparison can show the pipeline to be unaffected, if none can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always_runs: Option<String>,
+    /// Files, and directories with everything beneath them, which end in
+    /// `/**` (`**` for the whole checkout).
+    pub paths: Vec<String>,
+    /// The directories CUE was looked for in, not what is beneath them; empty
+    /// for the root of the checkout.
+    pub cue_directories: Vec<String>,
 }
 
 /// Command lifecycle events.

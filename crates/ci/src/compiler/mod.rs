@@ -28,6 +28,7 @@ pub use crate::error::CompilerError;
 pub use ci_compiler::Compiler;
 pub use options::{CompilerOptions, FileAnchors};
 pub use purity::RuntimeSpec;
+pub(crate) use triggers::input_filters;
 
 #[cfg(test)]
 #[path = "compiler_tests.rs"]

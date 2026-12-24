@@ -645,7 +645,7 @@ fn add_project_fallback_path(project_path: Option<&str>, paths: &mut HashSet<Str
 /// any change, whichever directory the input is read from, and no narrower
 /// filter covers what such an input reads; nor does one cover an input that
 /// leaves the repository.
-fn input_filters(directory: Option<&str>, input: &str) -> Vec<String> {
+pub fn input_filters(directory: Option<&str>, input: &str) -> Vec<String> {
     let matches_anything = matches!(
         cuenv_core::unmatchable_pattern(input),
         Some(

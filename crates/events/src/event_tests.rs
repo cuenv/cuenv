@@ -3,8 +3,8 @@ use uuid::Uuid;
 
 use super::{
     CacheSkipReason, CiEvent, CommandEvent, CuenvEvent, EventCategory, EventSource,
-    InteractiveEvent, LockHolder, OutputEvent, PlannedTask, RestartReason, ServiceEvent,
-    SkipReason, Stream, SystemEvent, TaskEvent, TaskKind, lock_wait_message,
+    InteractiveEvent, LockHolder, OutputEvent, PipelineManifest, PlannedTask, RestartReason,
+    ServiceEvent, SkipReason, Stream, SystemEvent, TaskEvent, TaskKind, lock_wait_message,
 };
 
 #[test]
@@ -745,6 +745,17 @@ fn one_event_per_category(text: &str) -> Vec<CuenvEvent> {
                 depends_on: vec![text.to_string()],
                 selected: true,
             }],
+        })),
+        category(EventCategory::Ci(CiEvent::PipelineReads {
+            project: "app".to_string(),
+            pipeline: "default".to_string(),
+            manifest: PipelineManifest {
+                format: 1,
+                cuenv_version: "0.1.0".to_string(),
+                always_runs: Some(text.to_string()),
+                paths: vec![text.to_string()],
+                cue_directories: vec![text.to_string()],
+            },
         })),
         category(EventCategory::Command(CommandEvent::Started {
             command: "run".to_string(),

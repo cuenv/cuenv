@@ -64,8 +64,8 @@ pub use color::{ColorOutput, forced_color_vars, strip_color_codes};
 pub use console::{eprint_redacted, eprintln_redacted, print_redacted, println_redacted};
 pub use event::{
     ActivityEvent, ActivityOutcome, CacheEvent, CacheSkipReason, CiEvent, CommandEvent, CuenvEvent,
-    EventCategory, EventSource, InteractiveEvent, LockHolder, OutputEvent, PlannedTask,
-    RestartReason, ServiceEvent, SkipReason, Stream, SystemEvent, TaskEvent, TaskKind,
+    EventCategory, EventSource, InteractiveEvent, LockHolder, OutputEvent, PipelineManifest,
+    PlannedTask, RestartReason, ServiceEvent, SkipReason, Stream, SystemEvent, TaskEvent, TaskKind,
     lock_wait_message,
 };
 pub use layer::CuenvEventLayer;

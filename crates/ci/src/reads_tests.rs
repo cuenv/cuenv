@@ -1,0 +1,228 @@
+use super::{CheckoutAnchors, PipelineReads};
+use crate::affected::{AffectedProjects, ChangedInputs, compute_affected_tasks};
+use crate::configuration::{ConfigurationSources, ProjectInstance};
+use cuenv_core::manifest::{NixRuntime, Project, Runtime};
+use cuenv_core::tasks::{Input, Task, TaskDependency, TaskNode};
+use cuenv_events::PipelineManifest;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+fn task(inputs: &[&str], depends_on: &[&str]) -> TaskNode {
+    TaskNode::Task(Box::new(Task {
+        command: "true".to_string(),
+        inputs: inputs
+            .iter()
+            .map(|path| Input::Path((*path).to_string()))
+            .collect(),
+        depends_on: depends_on
+            .iter()
+            .map(|name| TaskDependency::from_name(*name))
+            .collect(),
+        ..Default::default()
+    }))
+}
+
+fn project(name: &str, tasks: Vec<(&str, TaskNode)>) -> Project {
+    let mut project = Project {
+        name: name.to_string(),
+        ..Default::default()
+    };
+    for (name, node) in tasks {
+        project.tasks.insert(name.to_string(), node);
+    }
+    project
+}
+
+/// A module with `apps/web`, whose tasks are given, and `libs/ui`.
+struct Checkout {
+    root: tempfile::TempDir,
+    projects: HashMap<String, (PathBuf, Project)>,
+}
+
+impl Checkout {
+    fn new(web: Project) -> Self {
+        let root = tempfile::tempdir().expect("tempdir");
+        for (path, text) in [
+            (
+                "cue.mod/module.cue",
+                "module: \"example.com/mono\"\nlanguage: version: \"v0.18.0\"\n",
+            ),
+            ("env.cue", "package cuenv\n"),
+            ("tartan.cue", "package tartan\n"),
+            (
+                "apps/web/env.cue",
+                "package cuenv\n\nimport \"example.com/mono/shared\"\n\nx: shared.x\n",
+            ),
+            ("shared/shared.cue", "package shared\n\nx: 1\n"),
+            ("libs/ui/env.cue", "package cuenv\n"),
+        ] {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, text).expect("write");
+        }
+        let ui = project(
+            "ui",
+            vec![
+                ("build", task(&["src/**"], &["gen"])),
+                ("gen", task(&["icons"], &[])),
+            ],
+        );
+        Self {
+            root,
+            projects: HashMap::from([
+                ("web".to_string(), (PathBuf::from("apps/web"), web)),
+                ("ui".to_string(), (PathBuf::from("libs/ui"), ui)),
+            ]),
+        }
+    }
+
+    fn anchors(&self) -> CheckoutAnchors<'_, std::hash::RandomState> {
+        CheckoutAnchors {
+            projects: &self.projects,
+            module_root: Some(Path::new("")),
+        }
+    }
+
+    fn manifest(&self, tasks: &[&str]) -> PipelineManifest {
+        PipelineReads {
+            project: &self.projects["web"].1,
+            project_root: Path::new("apps/web"),
+            pipeline_tasks: &names(tasks),
+            anchors: &self.anchors(),
+            checkout_root: self.root.path(),
+            module_root: self.root.path(),
+        }
+        .manifest()
+    }
+
+    /// Whether `cuenv ci` selects a task of the pipeline when `file` changes.
+    fn selects(&self, tasks: &[&str], file: &str) -> bool {
+        let files = [PathBuf::from(file)];
+        let changed_configuration: HashSet<PathBuf> = self
+            .projects
+            .values()
+            .map(|(directory, _)| directory)
+            .filter(|directory| {
+                ConfigurationSources::load(ProjectInstance {
+                    module_root: self.root.path(),
+                    directory: &self.root.path().join(directory),
+                    module_prefix: Path::new(""),
+                })
+                .expect("sources")
+                .changed_by(&files)
+            })
+            .cloned()
+            .collect();
+        !compute_affected_tasks(
+            ChangedInputs {
+                files: &files,
+                project_root: Path::new("apps/web"),
+                anchors: &self.anchors(),
+            },
+            &names(tasks),
+            &AffectedProjects {
+                project: &self.projects["web"].1,
+                all_projects: &self.projects,
+                checkout_root: Some(self.root.path()),
+                changed_configuration: Some(&changed_configuration),
+            },
+        )
+        .is_empty()
+    }
+}
+
+fn names(tasks: &[&str]) -> Vec<String> {
+    tasks.iter().map(ToString::to_string).collect()
+}
+
+/// How a reader compares a changed file with a manifest.
+fn names_file(manifest: &PipelineManifest, file: &str) -> bool {
+    let under = |path: &String| match path.strip_suffix("**") {
+        Some(directory) => file.starts_with(directory),
+        None => path == file,
+    };
+    let directory = file.rsplit_once('/').map_or("", |(directory, _)| directory);
+    manifest.always_runs.is_some()
+        || manifest.paths.iter().any(under)
+        || (Path::new(file).extension().is_some_and(|e| e == "cue")
+            && manifest.cue_directories.iter().any(|d| d == directory))
+}
+
+#[test]
+fn names_every_file_that_makes_the_pipeline_run_a_task() {
+    let mut web = project(
+        "web",
+        vec![
+            ("test", task(&["src/**/*.ts", "package.json"], &["lint"])),
+            ("lint", task(&["biome.json"], &["#ui:build"])),
+            ("other", task(&["other/**"], &[])),
+        ],
+    );
+    web.runtime = Some(Runtime::Nix(NixRuntime::default()));
+    let checkout = Checkout::new(web);
+    std::fs::write(checkout.root.path().join("flake.nix"), "{}").expect("flake");
+    let manifest = checkout.manifest(&["test"]);
+    assert_eq!(manifest.always_runs, None);
+    assert_eq!(manifest.format, 1);
+
+    for file in [
+        "apps/web/src/a/b.ts",
+        "apps/web/package.json",
+        "apps/web/biome.json",
+        "apps/web/env.cue",
+        "apps/web/new.cue",
+        "apps/new.cue",
+        "new.cue",
+        "shared/shared.cue",
+        "cue.mod/module.cue",
+        "cue.mod/gen/provider/types.cue",
+        "libs/ui/src/button.ts",
+        "libs/ui/icons/x.svg",
+        "libs/ui/env.cue",
+        "flake.nix",
+        "flake.lock",
+    ] {
+        assert!(checkout.selects(&["test"], file), "cuenv ignores {file}");
+        assert!(names_file(&manifest, file), "{file}: {manifest:?}");
+    }
+    for file in ["cuenv.lock", "apps/web/flake.nix", "apps/web/src/readme.md"] {
+        assert!(names_file(&manifest, file), "{file}: {manifest:?}");
+    }
+    for file in [
+        "apps/web/other/x.ts",
+        "apps/web/README.md",
+        "apps/web/src.ts",
+        "apps/api/env.cue",
+        "libs/ui/README.md",
+        "docs/index.md",
+    ] {
+        assert!(!checkout.selects(&["test"], file), "cuenv selects {file}");
+        assert!(!names_file(&manifest, file), "{file}: {manifest:?}");
+    }
+}
+
+#[test]
+fn says_when_nothing_can_show_the_pipeline_unaffected() {
+    for (node, reason) in [
+        (task(&[], &[]), "declares no inputs"),
+        (task(&["../x"], &[]), "cannot be compared"),
+        (task(&["src"], &["missing"]), "does not resolve"),
+        (task(&["src"], &["#missing:build"]), "does not resolve"),
+    ] {
+        let manifest = Checkout::new(project("web", vec![("test", node)])).manifest(&["test"]);
+        let said = manifest.always_runs.unwrap_or_default();
+        assert!(said.contains(reason), "{said}");
+    }
+
+    let mut web = project("web", vec![("test", task(&["src"], &[]))]);
+    web.runtime = Some(Runtime::Nix(NixRuntime {
+        flake: "./nix".to_string(),
+        ..Default::default()
+    }));
+    let manifest = Checkout::new(web).manifest(&["test"]);
+    assert!(
+        manifest
+            .always_runs
+            .is_some_and(|said| said.contains("./nix"))
+    );
+}

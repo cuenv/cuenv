@@ -290,6 +290,18 @@ impl CiEvent {
                     task.depends_on.iter_mut().for_each(scrub);
                 }
             }
+            Self::PipelineReads {
+                project,
+                pipeline,
+                manifest,
+            } => {
+                scrub(project);
+                scrub(pipeline);
+                scrub(&mut manifest.cuenv_version);
+                scrub_option(&mut manifest.always_runs);
+                manifest.paths.iter_mut().for_each(scrub);
+                manifest.cue_directories.iter_mut().for_each(scrub);
+            }
             Self::PipelineFinished {
                 project, pipeline, ..
             } => {

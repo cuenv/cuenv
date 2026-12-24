@@ -32,6 +32,8 @@ pub mod phases;
 pub mod pipeline;
 /// CI provider interface and local provider implementation.
 pub mod provider;
+/// Describe what a pipeline reads, for a launcher to compare changes with.
+pub mod reads;
 /// Pipeline reports and live progress reporting.
 pub mod report;
 

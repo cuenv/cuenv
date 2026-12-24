@@ -1033,6 +1033,19 @@ fn events_fd_streams_the_planned_graph_each_task_and_the_end_of_the_run() -> Tes
         serde_json::json!([{"name": "second", "selected": true}])
     );
 
+    let reads = named("Ci", "PipelineReads");
+    assert_eq!(reads.len(), 1, "{stream}");
+    assert_eq!(reads[0]["pipeline"], "default");
+    assert_eq!(reads[0]["manifest"]["format"], 1);
+    assert_eq!(
+        reads[0]["manifest"]["cuenv_version"],
+        env!("CARGO_PKG_VERSION")
+    );
+    let paths = reads[0]["manifest"]["paths"]
+        .as_array()
+        .ok_or("no paths in the manifest")?;
+    assert!(paths.iter().any(|path| path == "cue.mod/**"), "{stream}");
+
     assert!(
         named("Task", "Started")
             .iter()

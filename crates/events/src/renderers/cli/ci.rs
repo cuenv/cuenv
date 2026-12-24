@@ -45,7 +45,9 @@ impl CliRenderer {
             CiEvent::PipelinePlanned { tasks, .. } => {
                 cli_renderer::stdout_line(format_args!("Planned {} tasks", tasks.len()));
             }
-            CiEvent::PipelineFinished { .. } | CiEvent::RunFinished { .. } => {}
+            CiEvent::PipelineReads { .. }
+            | CiEvent::PipelineFinished { .. }
+            | CiEvent::RunFinished { .. } => {}
         }
     }
 }

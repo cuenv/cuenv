@@ -587,7 +587,7 @@ impl<S: BuildHasher> ReachWalk<'_, S> {
 /// A group or a sequence is selected as a whole, so what any of its members
 /// depends on can affect it: the group's own `dependsOn`, and those of every
 /// child, step and nested group.
-fn node_dependency_names(node: &TaskNode) -> BTreeSet<String> {
+pub(crate) fn node_dependency_names(node: &TaskNode) -> BTreeSet<String> {
     let own = node
         .depends_on()
         .iter()
@@ -603,7 +603,7 @@ fn node_dependency_names(node: &TaskNode) -> BTreeSet<String> {
 
 /// Walk the dependency graph from `roots` and collect every task reachable
 /// through `depends_on`, including the roots themselves, in a stable order.
-fn collect_dag_tasks(roots: &[String], index: &TaskIndex) -> Vec<String> {
+pub(crate) fn collect_dag_tasks(roots: &[String], index: &TaskIndex) -> Vec<String> {
     let mut visited = BTreeSet::new();
     let mut queue = VecDeque::new();
 
