@@ -204,11 +204,17 @@ impl<'tool_download_session> ToolDownloadSession<'tool_download_session> {
 
             let Some(source) = locked.to_tool_source() else {
                 reporter.unknown_provider(&locked.provider, name);
+                summary
+                    .errors
+                    .push(format!("{name}: unknown provider '{}'", locked.provider));
                 continue;
             };
 
             let Some(provider) = self.registry.find_for_source(&source) else {
                 reporter.missing_provider(name);
+                summary
+                    .errors
+                    .push(format!("{name}: no provider can fetch its locked source"));
                 continue;
             };
 
@@ -532,6 +538,63 @@ mod tests {
     use cuenv_core::lockfile::LockedToolPlatform;
     use cuenv_tool_runtime::{ToolExtract, ToolSource};
     use std::fs;
+
+    /// A reporter that records nothing: only the summary matters.
+    struct Quiet;
+
+    impl ToolDownloadReporter for Quiet {
+        fn unknown_provider(&mut self, _provider_name: &str, _tool_name: &str) {}
+        fn missing_provider(&mut self, _tool_name: &str) {}
+        fn download_started(&mut self, _tool_name: &str, _version: &str) {}
+        fn download_finished(&mut self, _tool_name: &str, _fetched: &FetchedTool) {}
+        fn download_failed(&mut self, _tool_name: &str, _error: &dyn Display) {}
+    }
+
+    fn lock_with_provider(provider: &str) -> Lockfile {
+        let mut lockfile = Lockfile::default();
+        let platform = Platform::current().to_string();
+        lockfile.tools.insert(
+            "demo".to_string(),
+            cuenv_core::lockfile::LockedTool {
+                version: "1.0.0".to_string(),
+                platforms: [(
+                    platform,
+                    LockedToolPlatform {
+                        provider: provider.to_string(),
+                        digest: "sha256:abc".to_string(),
+                        source: serde_json::json!({}),
+                        size: None,
+                        dependencies: vec![],
+                    },
+                )]
+                .into(),
+            },
+        );
+        lockfile
+    }
+
+    #[tokio::test]
+    async fn a_locked_tool_from_an_unknown_provider_fails_the_download() {
+        let lockfile = lock_with_provider("not-a-provider");
+        let session = ToolDownloadSession::new(&lockfile, &BTreeSet::new());
+
+        let summary = session.download_missing(&mut Quiet).await;
+
+        let error = summary.ensure_success().unwrap_err().to_string();
+        assert!(error.contains("demo"), "{error}");
+        assert!(
+            error.contains("unknown provider 'not-a-provider'"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn every_provider_the_lock_can_name_is_registered() {
+        let registry = create_registry(&BTreeSet::new());
+        for provider in ["nix", "github", "rustup", "url", "oci"] {
+            assert!(registry.get(provider).is_some(), "{provider}");
+        }
+    }
 
     #[test]
     fn test_find_lockfile_not_found() {
