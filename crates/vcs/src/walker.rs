@@ -195,6 +195,22 @@ impl WalkHasher {
             validate_pattern(&normal)?;
             let abs = self.workspace_root.join(&normal);
 
+            // The repository's own metadata is never an input, whether it is
+            // named outright, as a directory to walk, or as the start of a
+            // pattern: a walk skips it below any directory, so naming it as
+            // the root must not be a way in.
+            if Path::new(&normal)
+                .components()
+                .any(|component| component.as_os_str() == ".git")
+            {
+                if collect == Collect::FirstMatch {
+                    continue;
+                }
+                return Err(Error::pattern(format!(
+                    "input pattern `{normal}` is inside `.git`, which is never an input"
+                )));
+            }
+
             if options.reach == Reach::RealDirectories
                 && let Some(obstacle) = self.obstacle(&normal)?
             {
@@ -249,6 +265,14 @@ impl WalkHasher {
                 }
                 Ok(_) | Err(_) => return Err(explicit_not_found(raw, &abs)),
             };
+            // A directory the walk never enters (the cache's own) is not
+            // an input when it is named outright either.
+            if excluded
+                .iter()
+                .any(|directory| target.starts_with(directory))
+            {
+                continue;
+            }
             collected.push(normalize_rel_path(Path::new(raw)), &target)?;
         }
 
@@ -1378,6 +1402,40 @@ mod tests {
 
         let rels: Vec<_> = inputs.iter().map(|f| f.relative_path.clone()).collect();
         assert_eq!(rels, vec![PathBuf::from("src/main.rs")]);
+    }
+
+    #[test]
+    fn the_repository_metadata_is_never_an_input_however_it_is_named() {
+        let workspace = TempDir::new().unwrap();
+        let root = workspace.path();
+        gix::init(root).unwrap();
+        fs::write(root.join("a.txt"), "a").unwrap();
+
+        for pattern in [".git", ".git/HEAD", ".git/**", "sub/../.git/config"] {
+            let error = WalkHasher::new(root)
+                .resolve_sync(&[pattern.to_string()])
+                .expect_err(pattern);
+            assert!(error.to_string().contains(".git"), "{pattern}: {error}");
+        }
+        let inputs = WalkHasher::new(root)
+            .resolve_sync(&["a.txt".to_string()])
+            .unwrap();
+        assert_eq!(relative_paths(&inputs), vec!["a.txt".to_string()]);
+    }
+
+    #[test]
+    fn a_file_named_inside_an_excluded_directory_is_not_an_input() {
+        let workspace = TempDir::new().unwrap();
+        let root = workspace.path();
+        fs::create_dir_all(root.join(".cuenv-cache")).unwrap();
+        fs::write(root.join(".cuenv-cache/state"), "x").unwrap();
+        fs::write(root.join("a.txt"), "a").unwrap();
+
+        let inputs = WalkHasher::new(root)
+            .excluding(root.join(".cuenv-cache"))
+            .resolve_sync(&[".cuenv-cache/state".to_string(), "a.txt".to_string()])
+            .unwrap();
+        assert_eq!(relative_paths(&inputs), vec!["a.txt".to_string()]);
     }
 
     fn relative_paths(inputs: &[HashedInput]) -> Vec<String> {
