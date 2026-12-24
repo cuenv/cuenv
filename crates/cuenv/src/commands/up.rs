@@ -15,7 +15,7 @@ use cuenv_core::context::select_scoped;
 use cuenv_core::environment::{Environment, ScopeSelection};
 use cuenv_core::manifest::{ContainerImage, Project, Service};
 use cuenv_core::tasks::output_refs::OutputRefDep;
-use cuenv_core::tasks::{Task, TaskNode, Tasks};
+use cuenv_core::tasks::{DependencyKind, Task, TaskDependency, TaskNode, Tasks};
 use cuenv_events::emit_stdout;
 use cuenv_services::controller::{ControllerConfig, ServiceController};
 use cuenv_services::rebuild::{RebuildError, RebuildFuture, Rebuilder};
@@ -233,6 +233,9 @@ fn select_service_values(
 struct ServiceDependencyPlan {
     task_roots: Vec<String>,
     image_roots: Vec<String>,
+    /// Every image the services need, their own dependencies first: the
+    /// order they are built in, once the task roots have run.
+    image_builds: Vec<String>,
 }
 
 /// Fail when a service about to start, or an image it depends on, has a
@@ -275,6 +278,8 @@ struct DependencyPlanner<'dependency_planner> {
     task_index: Tasks,
     seen_tasks: HashSet<String>,
     seen_images: HashSet<String>,
+    /// Images being visited, to see a cycle through `dependsOn`.
+    visiting_images: Vec<String>,
     plan: ServiceDependencyPlan,
     unknown: Vec<String>,
 }
@@ -294,6 +299,7 @@ impl<'dependency_planner> DependencyPlanner<'dependency_planner> {
             },
             seen_tasks: HashSet::new(),
             seen_images: HashSet::new(),
+            visiting_images: Vec::new(),
             plan: ServiceDependencyPlan::default(),
             unknown: Vec::new(),
         }
@@ -306,13 +312,20 @@ impl<'dependency_planner> DependencyPlanner<'dependency_planner> {
         for (service_name, service) in services {
             for dependency in &service.depends_on {
                 let name = dependency.task_name();
-                if self.all_services.contains_key(name) {
+                // A service is a dependency when the name is a service and
+                // the value is not stamped as a task or an image of the same
+                // name; an unstamped name keeps the old precedence.
+                if self.all_services.contains_key(name)
+                    && dependency.may_name(DependencyKind::Service)
+                {
                     continue;
                 }
 
-                if self.task_exists(name) {
+                if dependency.may_name(DependencyKind::Task) && self.task_exists(name) {
                     self.push_task(name);
-                } else if self.images.contains_key(name) {
+                } else if dependency.may_name(DependencyKind::Image)
+                    && self.images.contains_key(name)
+                {
                     self.push_image_root(name);
                 } else {
                     self.unknown
@@ -341,28 +354,52 @@ impl<'dependency_planner> DependencyPlanner<'dependency_planner> {
         if self.seen_images.insert(name.to_string()) {
             self.plan.image_roots.push(name.to_string());
         }
-        self.collect_image_task_dependencies(name);
+        self.visit_image(name);
     }
 
-    fn collect_image_task_dependencies(&mut self, image_name: &str) {
+    /// Plan the image `image_name` and, before it, what it depends on: tasks
+    /// run first, other images are built first.
+    fn visit_image(&mut self, image_name: &str) {
+        if self
+            .plan
+            .image_builds
+            .iter()
+            .any(|built| built == image_name)
+        {
+            return;
+        }
+        if self.visiting_images.iter().any(|open| open == image_name) {
+            let mut cycle = self.visiting_images.clone();
+            cycle.push(image_name.to_string());
+            self.unknown.push(format!(
+                "images depend on each other: {}",
+                cycle.join(" -> ")
+            ));
+            return;
+        }
         // Copy dependency names out first so the immutable borrow of `images`
         // is released before the recursive `&mut self` calls below.
         let Some(image) = self.images.get(image_name) else {
             return;
         };
-        let dependencies: Vec<String> = image
-            .depends_on
-            .iter()
-            .map(|dependency| dependency.task_name().to_string())
-            .collect();
+        let dependencies: Vec<TaskDependency> = image.depends_on.clone();
+        self.visiting_images.push(image_name.to_string());
 
-        for name in dependencies {
-            if self.task_exists(&name) {
-                self.push_task(&name);
-            } else if self.images.contains_key(&name) && self.seen_images.insert(name.clone()) {
-                self.collect_image_task_dependencies(&name);
+        for dependency in dependencies {
+            let name = dependency.task_name();
+            if dependency.may_name(DependencyKind::Task) && self.task_exists(name) {
+                self.push_task(name);
+            } else if dependency.may_name(DependencyKind::Image) && self.images.contains_key(name) {
+                self.seen_images.insert(name.to_string());
+                self.visit_image(name);
+            } else {
+                self.unknown
+                    .push(format!("image '{image_name}' depends on '{name}'"));
             }
         }
+
+        self.visiting_images.pop();
+        self.plan.image_builds.push(image_name.to_string());
     }
 
     fn task_exists(&self, name: &str) -> bool {
@@ -392,20 +429,44 @@ async fn execute_service_dependencies(
     plan: &ServiceDependencyPlan,
     context: &ServiceTaskContext<'_>,
 ) -> cuenv_core::Result<()> {
-    // Image roots are resolved by the DependencyPlanner, which already walks
-    // their `dependsOn` edges and collects the transitive task deps into
-    // `task_roots`. Running those task roots builds the images via the task
-    // DAG, making them available in the local Docker daemon before services
-    // start. Log an informational message when image builds are involved.
-    if !plan.image_roots.is_empty() {
-        emit_stdout!(format!(
-            "cuenv up: image dependencies will be built via their task roots: {}",
-            plan.image_roots.join(", ")
-        ));
-    }
-
+    // The DependencyPlanner walked every `dependsOn` edge: task roots include
+    // what the images depend on, and `image_builds` lists the images with their
+    // own image dependencies first. Tasks run, then the images are built, and
+    // only then do services start.
     if !plan.task_roots.is_empty() {
         execute_service_task_dependencies(&plan.task_roots, context).await?;
+    }
+
+    if !plan.image_builds.is_empty() {
+        emit_stdout!(format!(
+            "cuenv up: building service images: {}",
+            plan.image_builds.join(", ")
+        ));
+        let images: Vec<(String, ContainerImage)> = plan
+            .image_builds
+            .iter()
+            .filter_map(|name| {
+                context
+                    .project
+                    .images
+                    .get(name)
+                    .map(|image| (name.clone(), image.clone()))
+            })
+            .collect();
+        let project_root = context.project_root.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let selected: Vec<(&str, &ContainerImage)> = images
+                .iter()
+                .map(|(name, image)| (name.as_str(), image))
+                .collect();
+            super::build::build_images(&project_root, &selected)
+        })
+        .await
+        .map_err(|error| {
+            cuenv_core::Error::execution(format!(
+                "cuenv up: the image build did not finish: {error}"
+            ))
+        })??;
     }
 
     Ok(())
@@ -630,13 +691,23 @@ fn task_dependency_environment(environment: Option<&str>) -> Environment {
     runtime_env
 }
 
+/// The names of the services `service` waits for: its dependencies that are
+/// not stamped as a task or an image.
+fn service_dependency_names(service: &Service) -> impl Iterator<Item = String> + '_ {
+    service
+        .depends_on
+        .iter()
+        .filter(|dependency| dependency.may_name(DependencyKind::Service))
+        .map(|dependency| dependency.name.clone())
+}
+
 fn include_service_dependencies(
     selected_services: &mut HashMap<String, Service>,
     all_services: &HashMap<String, Service>,
 ) {
     let mut pending: Vec<String> = selected_services
         .values()
-        .flat_map(|service| service.depends_on.iter().map(|dep| dep.name.clone()))
+        .flat_map(service_dependency_names)
         .collect();
 
     while let Some(dependency_name) = pending.pop() {
@@ -645,7 +716,7 @@ fn include_service_dependencies(
         }
 
         if let Some(service) = all_services.get(&dependency_name) {
-            pending.extend(service.depends_on.iter().map(|dep| dep.name.clone()));
+            pending.extend(service_dependency_names(service));
             selected_services.insert(dependency_name, service.clone());
         }
     }
@@ -785,6 +856,152 @@ mod tests {
 
         assert_eq!(result.task_roots, vec!["build"]);
         assert_eq!(result.image_roots, vec!["api-image"]);
+        Ok(())
+    }
+
+    #[test]
+    fn images_are_planned_for_building_after_their_own_image_dependencies() -> cuenv_core::Result<()>
+    {
+        let mut services = HashMap::new();
+        services.insert(
+            "api".to_string(),
+            Service {
+                depends_on: vec![TaskDependency::from_name("api-image")],
+                ..Service::default()
+            },
+        );
+        let tasks = HashMap::new();
+        let mut images = HashMap::new();
+        images.insert("api-image".to_string(), test_image(vec!["base-image"]));
+        images.insert("base-image".to_string(), test_image(vec![]));
+        images.insert("unused".to_string(), test_image(vec![]));
+
+        let result = DependencyPlanner::new(&tasks, &images, &services).plan(&services)?;
+
+        // An image with nothing to run first is still built, after what it is based on.
+        assert_eq!(result.image_builds, vec!["base-image", "api-image"]);
+        assert_eq!(result.image_roots, vec!["api-image"]);
+        Ok(())
+    }
+
+    #[test]
+    fn images_that_depend_on_each_other_are_refused() {
+        let mut services = HashMap::new();
+        services.insert(
+            "api".to_string(),
+            Service {
+                depends_on: vec![TaskDependency::from_name("a")],
+                ..Service::default()
+            },
+        );
+        let tasks = HashMap::new();
+        let mut images = HashMap::new();
+        images.insert("a".to_string(), test_image(vec!["b"]));
+        images.insert("b".to_string(), test_image(vec!["a"]));
+
+        let Err(error) = DependencyPlanner::new(&tasks, &images, &services).plan(&services) else {
+            panic!("a cycle of images cannot be built");
+        };
+        assert!(
+            error.to_string().contains("depend on each other"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_dependency_stamped_as_a_task_is_not_taken_for_the_service_of_the_same_name()
+    -> cuenv_core::Result<()> {
+        let mut services = HashMap::new();
+        services.insert("prepare".to_string(), Service::default());
+        services.insert(
+            "api".to_string(),
+            Service {
+                depends_on: vec![TaskDependency::of_kind("prepare", DependencyKind::Task)],
+                ..Service::default()
+            },
+        );
+        let mut tasks = HashMap::new();
+        tasks.insert("prepare".to_string(), TaskNode::Task(Box::default()));
+        let images = HashMap::new();
+        let selected: HashMap<_, _> = [("api".to_string(), services["api"].clone())].into();
+
+        let result = DependencyPlanner::new(&tasks, &images, &services).plan(&selected)?;
+        assert_eq!(result.task_roots, vec!["prepare"]);
+
+        // The same name stamped as a service is the service.
+        let mut by_service = selected.clone();
+        by_service.get_mut("api").unwrap().depends_on =
+            vec![TaskDependency::of_kind("prepare", DependencyKind::Service)];
+        let result = DependencyPlanner::new(&tasks, &images, &services).plan(&by_service)?;
+        assert_eq!(result.task_roots, Vec::<String>::new());
+
+        // An included service is only pulled in for the dependencies stamped as services.
+        let mut chosen = selected;
+        include_service_dependencies(&mut chosen, &services);
+        assert!(!chosen.contains_key("prepare"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_image_dependency_with_a_missing_prerequisite_names_it() {
+        let mut services = HashMap::new();
+        services.insert(
+            "api".to_string(),
+            Service {
+                depends_on: vec![TaskDependency::from_name("img")],
+                ..Service::default()
+            },
+        );
+        let tasks = HashMap::new();
+        let mut images = HashMap::new();
+        images.insert("img".to_string(), test_image(vec!["missing"]));
+
+        let Err(error) = DependencyPlanner::new(&tasks, &images, &services).plan(&services) else {
+            panic!("a prerequisite that does not exist is an error");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("image 'img' depends on 'missing'"),
+            "{error}"
+        );
+    }
+
+    /// An image with no tasks to run before it used to be reported as built
+    /// and never built at all: a build that cannot work now stops `up`.
+    #[tokio::test]
+    async fn cuenv_up_builds_the_images_services_depend_on()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().canonicalize()?;
+        let mut image = test_image(vec![]);
+        image.context = String::new();
+        let mut project = Project::new("app");
+        project.images.insert("broken".to_string(), image);
+        let executor = CommandExecutor::new("cuenv".to_string());
+
+        let outcome = execute_service_dependencies(
+            &ServiceDependencyPlan {
+                task_roots: Vec::new(),
+                image_roots: vec!["broken".to_string()],
+                image_builds: vec!["broken".to_string()],
+            },
+            &ServiceTaskContext {
+                project,
+                output_ref_deps: Vec::new(),
+                environment: None,
+                project_root: &root,
+                cue_module_root: Some(root.clone()),
+                executor: &executor,
+            },
+        )
+        .await;
+
+        let error = outcome.expect_err("the image build must be attempted, and fail");
+        assert!(
+            error.to_string().contains("image 'broken' must set either"),
+            "{error}"
+        );
         Ok(())
     }
 
@@ -930,6 +1147,7 @@ tasks: articles: {
             &ServiceDependencyPlan {
                 task_roots: vec!["prepare".to_string()],
                 image_roots: Vec::new(),
+                image_builds: Vec::new(),
             },
             &ServiceTaskContext {
                 project,

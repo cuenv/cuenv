@@ -21,8 +21,8 @@ pub struct DownOptions {
 
 /// Execute the `cuenv down` command.
 ///
-/// Whole-session shutdown is supported by signalling the active `cuenv up`
-/// controller. Named-service shutdown queues stop requests for running
+/// Whole-session shutdown is a request the active `cuenv up` controller
+/// acknowledges; no signal is sent to a process id read from disk. Named-service shutdown queues stop requests for running
 /// supervisors in the persisted session state.
 ///
 /// # Errors
@@ -45,9 +45,9 @@ pub fn execute_down(options: &DownOptions) -> cuenv_core::Result<String> {
     match session.request_shutdown().map_err(|e| {
         cuenv_core::Error::execution(format!("Failed to request service shutdown: {e}"))
     })? {
-        ShutdownRequestOutcome::Signaled { controller_pid } => {
+        ShutdownRequestOutcome::Acknowledged { controller_pid } => {
             emit_stdout!(format!(
-                "cuenv down: sent shutdown request to controller PID {controller_pid}"
+                "cuenv down: controller PID {controller_pid} acknowledged the shutdown request"
             ));
             Ok("cuenv down: shutdown requested".to_string())
         }

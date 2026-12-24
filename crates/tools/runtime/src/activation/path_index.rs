@@ -1,5 +1,5 @@
 use super::ToolActivationResolveOptions;
-use crate::{Arch, Os, Platform, ToolExtract};
+use crate::{Arch, Os, Platform, ToolCacheEntry, ToolCacheKey, ToolExtract};
 use cuenv_core::{Error, Result};
 use cuenv_manifest::lockfile::LockedToolPlatform;
 use sha2::{Digest, Sha256};
@@ -136,19 +136,38 @@ impl ToolPathIndex {
     }
 }
 
+/// The cache entry a fetch of this locked tool fills, when it can be used.
+///
+/// The same key the providers fetch under (source, platform, version), and
+/// only while what the fetch recorded still holds, so files of another
+/// source, another platform, a half-made extraction or something that is not
+/// an executable file never reach `PATH`.
+fn usable_cache_entry(
+    options: &ToolActivationResolveOptions<'_>,
+    selected: &SelectedTool<'_>,
+) -> Option<ToolCacheEntry> {
+    let source = selected.platform.to_tool_source()?;
+    let entry = ToolCacheEntry::new(&ToolCacheKey {
+        cache_root: &options.cache_dir,
+        name: selected.name,
+        version: selected.version,
+        platform: &options.platform.to_string(),
+        source: &source,
+    });
+    entry.is_cached().then_some(entry)
+}
+
 fn collect_github_tool_dirs(
     options: &ToolActivationResolveOptions<'_>,
     index: &mut ToolPathIndex,
     selected: &SelectedTool<'_>,
 ) -> Result<()> {
-    let tool_dir = options
-        .cache_dir
-        .join("github")
-        .join(selected.name)
-        .join(selected.version);
+    let Some(entry) = usable_cache_entry(options, selected) else {
+        return Ok(());
+    };
     let tool = CachedTool {
         name: selected.name,
-        directory: &tool_dir,
+        directory: entry.dir(),
         platform: selected.platform,
     };
     let extract: Vec<ToolExtract> = selected
@@ -254,41 +273,27 @@ fn collect_extract_dirs(
     Ok(())
 }
 
-/// OCI binaries are cached at `<cache>/oci/<sanitized_digest>/<binary>`, not
-/// the `<cache>/<provider>/<name>/<version>` layout the default arm assumes.
-/// The lockfile's `digest` field is a synthetic metadata hash, not the OCI
-/// manifest digest, so the exact directory cannot be recomputed here without
-/// a network round-trip. Mirror `OciToolProvider::is_cached`: probe each
-/// digest directory for the tool's binary.
+/// An OCI binary is cached in its own entry (see [`usable_cache_entry`]):
+/// the directory holds the one file pulled for this image, path and platform.
 fn collect_oci_tool_dirs(
     options: &ToolActivationResolveOptions<'_>,
     index: &mut ToolPathIndex,
     tool: &SelectedTool<'_>,
 ) {
-    let Some(path) = tool.platform.source.get("path").and_then(|v| v.as_str()) else {
+    let Some(entry) = usable_cache_entry(options, tool) else {
         return;
     };
-    let binary_name = Path::new(path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("tool");
-
-    let root = options.cache_dir.join("oci");
-    let Ok(entries) = std::fs::read_dir(&root) else {
-        return;
-    };
-    let mut digest_dirs: Vec<PathBuf> = entries
-        .filter_map(std::result::Result::ok)
-        .map(|entry| entry.path())
-        .filter(|dir| dir.join(binary_name).is_file())
-        .collect();
-    digest_dirs.sort();
-
     let mut all_bin_seen: HashSet<PathBuf> = index.all_bin_dirs.iter().cloned().collect();
-    for dir in digest_dirs {
-        add_existing_dir(&mut index.all_bin_dirs, &mut all_bin_seen, dir.clone());
-        add_tool_existing_dir(&mut index.tool_bin_dirs, tool.name, dir);
-    }
+    add_existing_dir(
+        &mut index.all_bin_dirs,
+        &mut all_bin_seen,
+        entry.dir().to_path_buf(),
+    );
+    add_tool_existing_dir(
+        &mut index.tool_bin_dirs,
+        tool.name,
+        entry.dir().to_path_buf(),
+    );
 }
 
 fn collect_default_provider_dirs(
@@ -301,11 +306,10 @@ fn collect_default_provider_dirs(
     let mut all_lib_seen = index.all_lib_dirs.iter().cloned().collect();
     let mut all_include_seen = index.all_include_dirs.iter().cloned().collect();
     let mut all_pkgconfig_seen = index.all_pkgconfig_dirs.iter().cloned().collect();
-    let tool_dir = options
-        .cache_dir
-        .join(&tool.platform.provider)
-        .join(name)
-        .join(tool.version);
+    let Some(entry) = usable_cache_entry(options, tool) else {
+        return;
+    };
+    let tool_dir = entry.dir().to_path_buf();
     let bin_dir = tool_dir.join("bin");
     let lib_dir = tool_dir.join("lib");
     let include_dir = tool_dir.join("include");

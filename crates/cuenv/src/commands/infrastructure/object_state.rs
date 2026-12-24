@@ -140,20 +140,22 @@ pub(super) async fn restore(
     }
     let lock = StateLock::generate();
     let holder = holder::describe("state restore");
-    let restored = context
-        .interrupts
-        .until_interrupted(features.restore(
+    // From here the restore takes a lock and writes in several steps; it runs
+    // to its end whatever signal arrives, so no lock is left held.
+    let settling = context.interrupts.settling("state restore");
+    let restored = features
+        .restore(
             tenant,
             &RestoreRequest {
                 serial: Some(entry.serial),
                 holder: &holder,
                 lock: &lock,
             },
-        ))
-        .await?
+        )
+        .await
         .map_err(fail)?;
     context.output.restored(tenant, &restored);
-    Ok(())
+    settling.finish(context.invocation)
 }
 
 /// The identity `state rename` moves state from.
@@ -226,17 +228,19 @@ pub(super) async fn rename(
         }
     }
     let holder = holder::describe("state rename");
-    context
-        .interrupts
-        .until_interrupted(features.rename(&from, &to, &holder))
-        .await?
+    // The rename copies, tombstones and releases two locks in turn; once it
+    // starts it runs to its end whatever signal arrives.
+    let settling = context.interrupts.settling("state rename");
+    features
+        .rename(&from, &to, &holder)
+        .await
         .map_err(|error| super::failure::failure(&error, context.invocation))?;
     context.output.renamed(&Renamed {
         from: &from,
         to: &to,
         location: context.store.location(context.tenant),
     });
-    Ok(())
+    settling.finish(context.invocation)
 }
 
 /// What a command does on a probable rename.

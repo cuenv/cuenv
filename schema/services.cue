@@ -36,8 +36,7 @@ package schema
 
 	// Dependencies. Service references become ready before this service starts.
 	// Task references run to completion before service startup. Image references
-	// are resolved in the dependency plan, but selected image builds still fail
-	// fast until image execution backends exist.
+	// are built with Docker (as `cuenv build` does) before any service starts.
 	dependsOn?: [...(#TaskNode | #Service | #ContainerImage)]
 
 	// Labels attached to the service

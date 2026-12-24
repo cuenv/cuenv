@@ -182,17 +182,46 @@ mod tests {
         }
     }
 
+    /// The `bin` directory of the cache entry a fetch of `github_tool` leaves,
+    /// with its binary recorded.
+    fn fetched_jq(cache_dir: &std::path::Path, version: &str) -> std::path::PathBuf {
+        let locked =
+            &github_tool(version).platforms[&cuenv_tool_runtime::Platform::current().to_string()];
+        let source = locked.to_tool_source().unwrap();
+        let platform = cuenv_tool_runtime::Platform::current().to_string();
+        let entry = cuenv_tool_runtime::ToolCacheEntry::new(&cuenv_tool_runtime::ToolCacheKey {
+            cache_root: cache_dir,
+            name: "jq",
+            version,
+            platform: &platform,
+            source: &source,
+        });
+        let binary = entry.dir().join("bin").join("jq");
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, b"binary").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        entry
+            .commit(
+                &[cuenv_tool_runtime::ProducedFile {
+                    path: &binary,
+                    executable: true,
+                }],
+                None,
+            )
+            .unwrap();
+        entry.dir().join("bin")
+    }
+
     #[test]
     fn test_activation_section_lines_show_inferred_activation() {
         let temp = tempfile::tempdir().unwrap();
         let lockfile_path = temp.path().join("cuenv.lock");
         let cache_dir = temp.path().join("cache");
-        let bin_dir = cache_dir
-            .join("github")
-            .join("jq")
-            .join("1.7.1")
-            .join("bin");
-        fs::create_dir_all(&bin_dir).unwrap();
+        let bin_dir = fetched_jq(&cache_dir, "1.7.1");
 
         let mut lockfile = Lockfile::new();
         lockfile
@@ -219,12 +248,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let lockfile_path = temp.path().join("cuenv.lock");
         let cache_dir = temp.path().join("cache");
-        let bin_dir = cache_dir
-            .join("github")
-            .join("jq")
-            .join("1.7.1")
-            .join("bin");
-        fs::create_dir_all(&bin_dir).unwrap();
+        let bin_dir = fetched_jq(&cache_dir, "1.7.1");
 
         let mut lockfile = Lockfile::new();
         lockfile

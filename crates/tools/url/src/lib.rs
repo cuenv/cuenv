@@ -11,8 +11,8 @@ use cuenv_core::{Result, http};
 use cuenv_secrets::http as secret_http;
 use cuenv_tool_archive as archive;
 use cuenv_tool_runtime::{
-    FetchedTool, ResolvedTool, ToolExtract, ToolOptions, ToolProvider, ToolResolveRequest,
-    ToolSource,
+    FetchedTool, ProducedFile, ResolvedTool, ToolCacheEntry, ToolCacheKey, ToolExtract,
+    ToolOptions, ToolProvider, ToolResolveRequest, ToolSource,
 };
 use reqwest::Client;
 use sha2::{Digest, Sha256};
@@ -70,9 +70,16 @@ impl UrlToolProvider {
         }
     }
 
-    /// Get the cache directory for a tool.
-    fn tool_cache_dir(options: &ToolOptions, name: &str, version: &str) -> PathBuf {
-        options.cache_dir().join("url").join(name).join(version)
+    /// The cache entry for a resolved tool: one directory per source and
+    /// platform, trusted only while what a fetch recorded still holds.
+    fn cache_entry(resolved: &ResolvedTool, options: &ToolOptions) -> ToolCacheEntry {
+        ToolCacheEntry::new(&ToolCacheKey {
+            cache_root: &options.cache_dir(),
+            name: &resolved.name,
+            version: &resolved.version,
+            platform: &resolved.platform.to_string(),
+            source: &resolved.source,
+        })
     }
 
     /// Download a resource from a URL.
@@ -104,22 +111,6 @@ impl UrlToolProvider {
                 url, e
             ))
         })
-    }
-
-    fn cache_targets_from_source(resolved: &ResolvedTool, options: &ToolOptions) -> Vec<PathBuf> {
-        let cache_dir = Self::tool_cache_dir(options, &resolved.name, &resolved.version);
-        let ToolSource::Url { extract, .. } = &resolved.source else {
-            return vec![cache_dir.join("bin").join(&resolved.name)];
-        };
-
-        if extract.is_empty() {
-            return vec![cache_dir.join("bin").join(&resolved.name)];
-        }
-
-        extract
-            .iter()
-            .map(|item| item.cache_target(&cache_dir, &resolved.name))
-            .collect()
     }
 
     fn is_executable_extract(item: &ToolExtract) -> bool {
@@ -231,22 +222,25 @@ impl ToolProvider for UrlToolProvider {
             "Fetching URL tool"
         );
 
-        // Check cache
-        let cache_dir = Self::tool_cache_dir(options, &resolved.name, &resolved.version);
-        let cached_targets = Self::cache_targets_from_source(resolved, options);
-        if !options.force_refetch && cached_targets.iter().all(|p| p.exists()) {
-            let cached_path = cached_targets
-                .first()
-                .cloned()
-                .unwrap_or_else(|| cache_dir.join("bin").join(&resolved.name));
+        // A hit needs what an earlier fetch of this very URL on this platform
+        // recorded: files of the right type and size, executable where they
+        // have to be.
+        let entry = Self::cache_entry(resolved, options);
+        let cache_dir = entry.dir().to_path_buf();
+        if !options.force_refetch
+            && let Some(cached) = entry.cached_files()
+            && let Some(cached_path) = cached.first()
+        {
             debug!(?cached_path, "Tool already cached");
-            let sha256 = compute_file_sha256(&cached_path).await?;
+            let sha256 = compute_file_sha256(cached_path).await?;
             return Ok(FetchedTool {
                 name: resolved.name.clone(),
-                binary_path: cached_path,
+                binary_path: cached_path.clone(),
                 sha256,
             });
         }
+        // Nothing of an earlier fetch is trusted while this one changes files.
+        entry.invalidate()?;
 
         let data = self.download_url(url).await?;
 
@@ -265,6 +259,13 @@ impl ToolProvider for UrlToolProvider {
                 let primary_path =
                     archive::find_primary_binary_in_prefix(&cache_dir, &resolved.name)
                         .map_err(|e| archive_err(&e))?;
+                entry.commit(
+                    &[ProducedFile {
+                        path: &primary_path,
+                        executable: true,
+                    }],
+                    None,
+                )?;
                 let sha256 = compute_file_sha256(&primary_path).await?;
                 info!(
                     tool = %resolved.name,
@@ -300,6 +301,13 @@ impl ToolProvider for UrlToolProvider {
                 ensure_executable_mapped(&final_path)?;
             }
 
+            entry.commit(
+                &[ProducedFile {
+                    path: &final_path,
+                    executable: !archive::file_looks_like_library(&final_path),
+                }],
+                None,
+            )?;
             let sha256 = compute_file_sha256(&final_path).await?;
             info!(
                 tool = %resolved.name,
@@ -321,7 +329,7 @@ impl ToolProvider for UrlToolProvider {
         }
         std::fs::create_dir_all(&extract_dir)?;
 
-        let mut produced_paths: Vec<PathBuf> = Vec::with_capacity(extract.len());
+        let mut produced_paths: Vec<(PathBuf, bool)> = Vec::with_capacity(extract.len());
         for item in extract {
             let source_path = Self::extract_source_path(item);
             let extracted_path = archive::extract_binary(
@@ -341,19 +349,28 @@ impl ToolProvider for UrlToolProvider {
                 std::fs::remove_file(&final_path)?;
             }
             std::fs::rename(&extracted_path, &final_path)?;
-            if Self::is_executable_extract(item) {
+            let executable = Self::is_executable_extract(item);
+            if executable {
                 ensure_executable_mapped(&final_path)?;
             }
-            produced_paths.push(final_path);
+            produced_paths.push((final_path, executable));
         }
         if extract_dir.exists() {
             let _ = std::fs::remove_dir_all(&extract_dir);
         }
 
-        let primary_path = produced_paths
-            .first()
-            .cloned()
-            .unwrap_or_else(|| cache_dir.join("bin").join(&resolved.name));
+        let produced: Vec<ProducedFile<'_>> = produced_paths
+            .iter()
+            .map(|(path, executable)| ProducedFile {
+                path,
+                executable: *executable,
+            })
+            .collect();
+        entry.commit(&produced, None)?;
+        let primary_path = produced_paths.first().map_or_else(
+            || cache_dir.join("bin").join(&resolved.name),
+            |(path, _)| path.clone(),
+        );
         let sha256 = compute_file_sha256(&primary_path).await?;
         info!(
             tool = %resolved.name,
@@ -370,9 +387,7 @@ impl ToolProvider for UrlToolProvider {
     }
 
     fn is_cached(&self, resolved: &ResolvedTool, options: &ToolOptions) -> bool {
-        Self::cache_targets_from_source(resolved, options)
-            .into_iter()
-            .all(|path| path.exists())
+        Self::cache_entry(resolved, options).is_cached()
     }
 }
 

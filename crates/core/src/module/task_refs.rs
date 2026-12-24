@@ -83,9 +83,15 @@ impl TaskRefContext<'_> {
         let Some(name) = self.reference_name(field_path) else {
             return;
         };
+        let kind = self.reference_kind(field_path);
 
         match value {
             Value::Object(obj) => {
+                if let Some(kind) = kind
+                    && !obj.contains_key("_kind")
+                {
+                    obj.insert("_kind".to_string(), Value::String(kind.to_string()));
+                }
                 if obj
                     .get("_name")
                     .and_then(Value::as_str)
@@ -102,15 +108,23 @@ impl TaskRefContext<'_> {
                 }
             }
             Value::Array(_) => {
-                *value = serde_json::json!({ "_name": name });
+                *value = named_reference(&name, kind);
             }
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)
                 if shape == TaskRefShape::ArrayElement =>
             {
-                *value = serde_json::json!({ "_name": name });
+                *value = named_reference(&name, kind);
             }
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
         }
+    }
+
+    /// What the reference at `field_path` names, from the path the reference
+    /// metadata gives it (`services.db`, `tasks.build`, `images.api`).
+    fn reference_kind(&self, field_path: &str) -> Option<&'static str> {
+        self.references
+            .get(&format!("{}/{}", self.instance_path, field_path))
+            .and_then(|reference| dependency_kind(reference))
     }
 
     fn reference_name(&self, field_path: &str) -> Option<String> {
@@ -130,6 +144,42 @@ fn child_path(parent: &str, child: &str) -> String {
         child.to_string()
     } else {
         format!("{parent}.{child}")
+    }
+}
+
+/// A dependency value that is its name, and what the name is of when known.
+fn named_reference(name: &str, kind: Option<&str>) -> Value {
+    match kind {
+        Some(kind) => serde_json::json!({ "_name": name, "_kind": kind }),
+        None => serde_json::json!({ "_name": name }),
+    }
+}
+
+/// The kind of node a reference path (`services.db`, `_t.build`,
+/// `#other.images.api`) names, by the same prefixes
+/// [`strip_dependency_prefix`] removes.
+fn dependency_kind(path: &str) -> Option<&'static str> {
+    const KINDS: [(&str, &[&str]); 3] = [
+        ("task", &["tasks", "_tasks", "_t", "scripts", "_scripts"]),
+        ("service", &["services", "_services", "_s"]),
+        ("image", &["images", "_images", "_i"]),
+    ];
+    let spelling = |segment: &str| {
+        KINDS
+            .iter()
+            .find(|(_, spellings)| spellings.contains(&segment))
+            .map(|(kind, _)| *kind)
+    };
+    if path.starts_with('_') || path.starts_with('#') {
+        // `_pkg.tasks.name`: the segment before the name is the collection.
+        let segments: Vec<&str> = path.split('.').collect();
+        segments
+            .iter()
+            .rev()
+            .skip(1)
+            .find_map(|segment| spelling(segment))
+    } else {
+        path.split_once('.').and_then(|(head, _)| spelling(head))
     }
 }
 
@@ -424,6 +474,57 @@ mod tests {
 
         let dep_names: Vec<&str> = seed.depends_on.iter().map(|d| d.task_name()).collect();
         assert_eq!(dep_names, vec!["db", "migrate"]);
+    }
+
+    /// `tasks.prepare` and `services.prepare` are two nodes with one name; the
+    /// reference metadata is what says which one a service waits for.
+    #[test]
+    fn a_dependency_keeps_the_kind_its_reference_names() {
+        use crate::tasks::DependencyKind;
+
+        let instance = json!({
+            "name": "service-kinds",
+            "tasks": { "prepare": { "command": "echo" } },
+            "services": {
+                "prepare": { "type": "service", "command": "echo" },
+                "api": {
+                    "type": "service",
+                    "command": "echo",
+                    "dependsOn": ["a", {"_name": "prepare"}, "c", "d"]
+                }
+            }
+        });
+        let mut references = ReferenceMap::new();
+        for (index, path) in [
+            "tasks.prepare",
+            "services.prepare",
+            "images.base",
+            "_pkg.tasks.prepare",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            references.insert(
+                format!("./services.api.dependsOn[{index}]"),
+                path.to_string(),
+            );
+        }
+
+        let project = deserialize_project_with_references(instance, references);
+        let kinds: Vec<_> = project.services["api"]
+            .depends_on
+            .iter()
+            .map(|dependency| (dependency.task_name().to_string(), dependency.kind()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("prepare".to_string(), Some(DependencyKind::Task)),
+                ("prepare".to_string(), Some(DependencyKind::Service)),
+                ("base".to_string(), Some(DependencyKind::Image)),
+                ("prepare".to_string(), Some(DependencyKind::Task)),
+            ]
+        );
     }
 
     #[test]

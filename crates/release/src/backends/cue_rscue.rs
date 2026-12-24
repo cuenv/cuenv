@@ -37,6 +37,8 @@ pub(super) struct RscuePublish<'a> {
     pub dry_run: cuenv_core::DryRun,
     /// The registry the module goes to.
     pub registry: &'a RscueRegistryConfig,
+    /// The module path the release is configured to publish, when it names one.
+    pub expected_module: Option<&'a str>,
 }
 
 /// The registry settings of the environment: `CUE_REGISTRY`, `CUE_CONFIG_DIR`
@@ -75,6 +77,11 @@ pub(super) fn publish(args: &RscuePublish<'_>) -> Result<Published> {
     let module_file = parser
         .parse_strict(&module_path, &source)
         .map_err(|e| error(format!("{}: {e}", module_path.display())))?;
+    // The tree that is published is the one that is checked: the working tree
+    // may differ from `HEAD`.
+    if let Some(expected) = args.expected_module {
+        super::cue::check_expected_module(&module_file.module, expected)?;
+    }
     let version = publish_version(&module_file, args.version)?;
     let kind = source_kind(&module_file)?;
 

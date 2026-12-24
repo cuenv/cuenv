@@ -77,6 +77,8 @@ enum LockPhase {
 #[derive(Debug, Default)]
 struct Shared {
     lock: Mutex<Option<(LockPhase, HeldLock)>>,
+    /// The state-changing command that must run to its end, if one does.
+    settling: Mutex<Option<&'static str>>,
 }
 
 impl Shared {
@@ -104,6 +106,65 @@ impl Shared {
     fn set(&self, lock: Option<(LockPhase, HeldLock)>) {
         let previous = std::mem::replace(&mut *self.slot(), lock);
         drop(previous);
+    }
+
+    /// The operation being settled. The slot holds a `Copy` value, so a
+    /// poisoned lock cannot have left it half written.
+    fn settling(&self) -> Option<&'static str> {
+        *self
+            .settling
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn settle(&self, operation: Option<&'static str>) {
+        *self
+            .settling
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = operation;
+    }
+}
+
+/// A command that changes state and must reach its end once started.
+///
+/// A first interrupt does not drop the work: dropping a future between two
+/// writes of a restore, a rename, a lock release or a migration leaves a lock
+/// held, a copy half made or an outcome nobody knows. The command finishes,
+/// then reports that it was interrupted ([`Settling::finish`]). Only a second
+/// interrupt exits at once, and then says what it cut short.
+#[derive(Debug)]
+#[must_use = "the command is settling only while this is alive"]
+pub(super) struct Settling<'interrupts> {
+    interrupts: &'interrupts Interrupts,
+    operation: &'static str,
+}
+
+impl Settling<'_> {
+    /// Whether an interrupt arrived since the command started.
+    #[must_use]
+    pub(super) fn was_interrupted(&self) -> bool {
+        self.interrupts.is_requested()
+    }
+
+    /// Report an interrupt that arrived while the command ran to its end.
+    /// What the command did is recorded; the exit status is the interrupted
+    /// one, like any interrupted run.
+    ///
+    /// # Errors
+    ///
+    /// Returns the interrupted error when an interrupt arrived.
+    pub(super) fn finish(self, invocation: &Invocation) -> Result<(), CliError> {
+        if self.was_interrupted() {
+            Err(interrupted_after_state_change(self.operation, invocation))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Drop for Settling<'_> {
+    fn drop(&mut self) {
+        self.interrupts.shared.settle(None);
     }
 }
 
@@ -210,6 +271,32 @@ impl Interrupts {
         }
     }
 
+    /// Mark the command as one that changes state and must reach its end:
+    /// from now on a first interrupt only asks it to finish (see
+    /// [`Settling`]). Call it before the first change.
+    pub(super) fn settling(&self, operation: &'static str) -> Settling<'_> {
+        self.shared.settle(Some(operation));
+        Settling {
+            interrupts: self,
+            operation,
+        }
+    }
+
+    /// Fail with [`interrupted`] before starting the next unit of a command
+    /// that runs several, naming how far it got, so a rerun knows where to
+    /// continue. The units already done stay recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns the interrupted error when an interrupt was received.
+    pub(super) fn check_between(&self, progress: &Progress<'_>) -> Result<(), CliError> {
+        if self.is_requested() {
+            Err(interrupted_between(progress))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Record the lock the command is about to request, before the request
     /// is sent.
     pub(super) fn acquiring(&self, lock: HeldLock) {
@@ -262,6 +349,52 @@ pub(super) fn interrupted_after_completion(summary: &str, invocation: &Invocatio
     )
 }
 
+/// How far a command that handles several units got when it stopped.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Progress<'run> {
+    /// What the command is, for the message (`state migrate`).
+    pub(super) operation: &'static str,
+    /// Units fully done and recorded.
+    pub(super) done: usize,
+    /// Units the command was asked to handle.
+    pub(super) total: usize,
+    /// The command to run again to continue.
+    pub(super) rerun: &'run str,
+}
+
+/// The error for a command stopped between two units of work: what is done
+/// is recorded and the next unit was not started.
+#[must_use]
+pub(super) fn interrupted_between(progress: &Progress<'_>) -> CliError {
+    CliError::infrastructure(
+        format!(
+            "interrupted; `{}` stopped before its next step with {} of {} done and recorded",
+            progress.operation, progress.done, progress.total
+        ),
+        Some(format!(
+            "Nothing is half done. Run `{}` again with the same arguments to continue; what is \
+             done is skipped.",
+            progress.rerun
+        )),
+        InfrastructureFailureKind::Interrupted,
+    )
+}
+
+/// The error for a state-changing command that was interrupted and then
+/// finished: its change is complete and recorded, but the run was
+/// interrupted and exits like any other interrupted run.
+#[must_use]
+pub(super) fn interrupted_after_state_change(operation: &str, invocation: &Invocation) -> CliError {
+    CliError::infrastructure(
+        format!("interrupted while `{operation}` was running; it finished and was recorded"),
+        Some(format!(
+            "The change is complete. Run `{}` to see the current state.",
+            invocation.command("state list")
+        )),
+        InfrastructureFailureKind::Interrupted,
+    )
+}
+
 async fn wait_for_request(requested: &mut watch::Receiver<bool>) {
     if requested.wait_for(|requested| *requested).await.is_err() {
         // The watcher is gone, so no interrupt can arrive any more.
@@ -294,7 +427,12 @@ async fn watch_signals(mut watcher: Watcher<impl SignalSource>) {
     // in flight.
     watcher.exit.cancellation.stop();
     watcher.sender.send_replace(true);
-    if watcher.exit.shared.lock().is_some() {
+    if let Some(operation) = watcher.exit.shared.settling() {
+        emit_stderr!(format!(
+            "Interrupted: `{operation}` is finishing so that it does not leave state half \
+             changed. Interrupt again to exit immediately (it may then be left partly done)."
+        ));
+    } else if watcher.exit.shared.lock().is_some() {
         emit_stderr!(
             "Interrupted: providers were asked to stop; no new resource will be started, what \
              is in flight will be recorded and the lock released. Interrupt again to exit \
@@ -338,6 +476,8 @@ enum ExitLock {
 struct ForcedExit {
     recordings: Recordings,
     lock: ExitLock,
+    /// The state-changing command that was cut short, if one was running.
+    settling: Option<&'static str>,
 }
 
 fn review_plan(invocation: &Invocation) -> String {
@@ -385,10 +525,27 @@ fn forced_exit_error(forced: &ForcedExit, invocation: &Invocation) -> CliError {
             status(identifier, false),
         ),
     };
-    let message = format!(
-        "interrupted again: exited immediately after killing every provider process\
-         {recording}{outcome}"
-    );
+    let (message, help) = match forced.settling {
+        Some(operation) => (
+            format!(
+                "interrupted again: exited immediately while `{operation}` was changing \
+                 state; it may be partly done{recording}{outcome}"
+            ),
+            format!(
+                "Run `{}` to see whether a lock was left behind and `{}` to see what is \
+                 recorded, then run `{operation}` again once no run is active.",
+                invocation.command("unlock"),
+                invocation.command("state list"),
+            ),
+        ),
+        None => (
+            format!(
+                "interrupted again: exited immediately after killing every provider process\
+                 {recording}{outcome}"
+            ),
+            help,
+        ),
+    };
     let error =
         CliError::infrastructure(message, Some(help), InfrastructureFailureKind::Interrupted);
     match lock {
@@ -434,7 +591,14 @@ async fn exit_now(context: &ForcedExitContext) {
             }
         }
     };
-    let error = forced_exit_error(&ForcedExit { recordings, lock }, &context.invocation);
+    let error = forced_exit_error(
+        &ForcedExit {
+            recordings,
+            lock,
+            settling: context.shared.settling(),
+        },
+        &context.invocation,
+    );
     if !context.gate.claim_for_exit() {
         // The command finished meanwhile and is reporting its own outcome.
         return;
@@ -578,6 +742,7 @@ mod tests {
             &ForcedExit {
                 recordings: Recordings::Finished,
                 lock: ExitLock::MaybeAcquired("abc".to_string()),
+                settling: None,
             },
             &Invocation::default(),
         );
@@ -608,6 +773,7 @@ mod tests {
             &ForcedExit {
                 recordings: Recordings::StillWriting,
                 lock: ExitLock::NotReleased("abc".to_string()),
+                settling: None,
             },
             &Invocation::default(),
         );
@@ -623,6 +789,7 @@ mod tests {
             &ForcedExit {
                 recordings: Recordings::Finished,
                 lock: ExitLock::Released("abc".to_string()),
+                settling: None,
             },
             &Invocation::default(),
         );
@@ -632,6 +799,7 @@ mod tests {
             &ForcedExit {
                 recordings: Recordings::Finished,
                 lock: ExitLock::None,
+                settling: None,
             },
             &Invocation::default(),
         );
@@ -639,5 +807,45 @@ mod tests {
         let envelope = serde_json::to_value(crate::cli::error_envelope(&unlocked)).unwrap();
         assert_eq!(envelope["error"]["code"], "infrastructure_interrupted");
         assert!(envelope["error"]["help"].is_string());
+    }
+
+    #[test]
+    fn a_forced_exit_during_a_state_change_says_what_it_cut_short() {
+        let error = forced_exit_error(
+            &ForcedExit {
+                recordings: Recordings::Finished,
+                lock: ExitLock::None,
+                settling: Some("state restore"),
+            },
+            &Invocation::default(),
+        );
+        assert_eq!(crate::cli::exit_code_for(&error), EXIT_INTERRUPTED);
+        let message = error.to_string();
+        assert!(
+            message.contains("while `state restore` was changing state"),
+            "{message}"
+        );
+        let help = error.help().unwrap();
+        assert!(help.contains("cuenv infrastructure unlock"), "{help}");
+        assert!(help.contains("run `state restore` again"), "{help}");
+        assert!(!help.contains("A resource in flight"), "{help}");
+    }
+
+    #[test]
+    fn a_stopped_multi_step_command_names_how_far_it_got() {
+        let error = interrupted_between(&Progress {
+            operation: "state migrate",
+            done: 1,
+            total: 3,
+            rerun: "cuenv infrastructure state migrate",
+        });
+        assert_eq!(crate::cli::exit_code_for(&error), EXIT_INTERRUPTED);
+        assert!(error.to_string().contains("1 of 3 done"), "{error}");
+        assert!(
+            error
+                .help()
+                .unwrap()
+                .contains("Run `cuenv infrastructure state migrate` again")
+        );
     }
 }

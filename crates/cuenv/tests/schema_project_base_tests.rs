@@ -735,25 +735,41 @@ fn deep_service_depends_on_chain_evaluates_within_time_bound() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn diamond_depends_on_graph_evaluates_within_time_bound() -> TestResult {
-    // Evaluation shares structure, but export still expands each dependency's
-    // full subtree. Keep this depth small enough to include CLI-style export.
-    const DIAMOND_DEPTH: usize = 6;
-    let mut fields = String::from("tasks: {\na0: {command: \"echo\"}\nb0: {command: \"echo\"}\n");
-    for index in 1..=DIAMOND_DEPTH {
+/// Task fields of a diamond `depth` layers deep: every task of a layer depends
+/// on both tasks of the layer before. Declared from the last layer to the
+/// first when `declaration` is [`Declaration::Reverse`].
+fn diamond_fields(depth: usize, declaration: Declaration) -> Result<String, std::fmt::Error> {
+    let mut nodes = vec![
+        "a0: {command: \"echo\"}\n".to_string(),
+        "b0: {command: \"echo\"}\n".to_string(),
+    ];
+    for index in 1..=depth {
         for side in ["a", "b"] {
+            let mut node = String::new();
             writeln!(
-                fields,
+                node,
                 "{side}{index}: {{command: \"echo\", dependsOn: [a{previous}, b{previous}]}}",
                 previous = index - 1
             )?;
+            nodes.push(node);
         }
     }
-    fields.push_str("}\n");
+    if declaration == Declaration::Reverse {
+        nodes.reverse();
+    }
+    Ok(format!("tasks: {{\n{}}}\n", nodes.concat()))
+}
 
-    let project = evaluate_dependency_graph(&fields)?;
-    for index in 1..=DIAMOND_DEPTH {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Declaration {
+    Ascending,
+    Reverse,
+}
+
+fn assert_diamond(depth: usize, declaration: Declaration) -> TestResult {
+    let project = evaluate_dependency_graph(&diamond_fields(depth, declaration)?)?;
+    assert_eq!(project.tasks.len(), 2 * (depth + 1));
+    for index in 1..=depth {
         for side in ["a", "b"] {
             let task = project
                 .tasks
@@ -767,6 +783,20 @@ fn diamond_depends_on_graph_evaluates_within_time_bound() -> TestResult {
         }
     }
     Ok(())
+}
+
+#[test]
+fn diamond_depends_on_graph_evaluates_within_time_bound() -> TestResult {
+    // A dependency is the task itself in CUE, and the export names it instead
+    // of writing it out again: the output grows with the graph, not with the
+    // number of paths through it. Twenty layers are 42 tasks and 80 edges, and
+    // 2^20 paths from the last task to the first.
+    assert_diamond(20, Declaration::Ascending)
+}
+
+#[test]
+fn diamond_depends_on_graph_declared_in_reverse_evaluates_within_time_bound() -> TestResult {
+    assert_diamond(20, Declaration::Reverse)
 }
 
 #[test]

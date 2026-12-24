@@ -3,6 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use rscue_core::{ValueKind, ValueView};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ExportError;
@@ -94,6 +95,54 @@ pub struct JsonOptions {
     /// or cycle/incomplete-bottom values, and cap cyclic nesting at depth 256 (default: `false`).
     #[serde(default)]
     pub lenient: bool,
+    /// Write the struct elements of one named list field as their identity only
+    /// (default: none). See [`ElidedLists`].
+    #[serde(skip)]
+    pub elided_lists: Option<ElidedLists>,
+}
+
+/// Lists whose elements name a shared definition instead of repeating it.
+///
+/// When a struct is an element of a list that is the value of a field called
+/// `list_field`, and it has a field `identity_field` that is a struct with a
+/// non-empty string `name`, the element is written as
+/// `{"<identity_field>": <that field>}` and nothing else. Every other element
+/// is written whole.
+///
+/// A list of references to definitions that themselves hold such lists
+/// (`dependsOn: [a, b]` where `a` and `b` each depend on the layer before)
+/// writes each definition once for every path that reaches it, so the output
+/// doubles with each layer. This keeps what names the element, which is all
+/// a reader of the list needs, and the definition itself is written where it
+/// is declared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ElidedLists {
+    /// Label of the list field (`dependsOn`).
+    pub list_field: &'static str,
+    /// Label of the field that identifies an element (`cuenvRef`).
+    pub identity_field: &'static str,
+}
+
+impl ElidedLists {
+    /// The identity of a list element that names a shared definition: its
+    /// `identity_field` when that is a struct with a non-empty string `name`.
+    /// `None` for an element that is written whole.
+    #[must_use]
+    pub fn identity<'v>(&self, element: &'v dyn ValueView) -> Option<&'v dyn ValueView> {
+        if element.kind() != ValueKind::Struct {
+            return None;
+        }
+        (0..element.struct_len()).find_map(|index| {
+            let (info, field) = element.struct_field(index)?;
+            if !info.is_exported_data() || info.label != self.identity_field {
+                return None;
+            }
+            let field = field.default_view().unwrap_or(field);
+            let name = field.lookup_field("name")?;
+            let named = name.default_view().unwrap_or(name).as_str()?;
+            (field.kind() == ValueKind::Struct && !named.is_empty()).then_some(field)
+        })
+    }
 }
 
 /// The `EscapeHtml` switch.
@@ -143,6 +192,7 @@ impl JsonOptions {
             escape_html: false,
             trailing_newline: true,
             lenient: false,
+            elided_lists: None,
         }
     }
 
@@ -156,6 +206,7 @@ impl JsonOptions {
             escape_html: false,
             trailing_newline: false,
             lenient: false,
+            elided_lists: None,
         }
     }
 
@@ -192,6 +243,14 @@ impl JsonOptions {
     pub const fn with_trailing_newline(mut self, trailing_newline: TrailingNewline) -> Self {
         let trailing_newline = matches!(trailing_newline, TrailingNewline::Yes);
         self.trailing_newline = trailing_newline;
+        self
+    }
+
+    /// Writes the elements of one list field as their identity (see [`ElidedLists`]).
+    #[inline]
+    #[must_use]
+    pub const fn with_elided_lists(mut self, elided_lists: ElidedLists) -> Self {
+        self.elided_lists = Some(elided_lists);
         self
     }
 

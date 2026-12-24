@@ -20,6 +20,7 @@ use crate::artifact::PackagedArtifact;
 use crate::error::{Error, Result};
 use gix::bstr::ByteSlice;
 use gix::object::tree::EntryKind;
+use rscue_loader::{CueModFileParser, ModFileParser, ModuleFile};
 use std::collections::BTreeSet;
 use std::fs;
 use std::future::Future;
@@ -126,29 +127,26 @@ impl CueRegistryBackend {
     /// version is of another major.
     pub fn check_module_major(root: &Path, version: &str) -> Result<()> {
         let declared = declared_module(&root.join("cue.mod/module.cue"))?;
-        let declared_major = declared.split_once("@v").map_or("0", |(_, major)| major);
+        let declared_major = declared
+            .major_version
+            .as_deref()
+            .map_or("0", |major| major.trim_start_matches('v'));
         let release = semver::Version::parse(version.trim_start_matches('v'))
             .map_err(|e| backend_error(format!("`{version}` is not a semantic version: {e}")))?;
         if release.major.to_string() == declared_major {
             return Ok(());
         }
         Err(backend_error(format!(
-            "release {version} cannot be published as module `{declared}`: a module path without `@vN` is major version v0, so a {}.x release needs `@v{}` in cue.mod/module.cue",
-            release.major, release.major
+            "release {version} cannot be published as module `{}`: a module path without `@vN` is major version v0, so a {}.x release needs `@v{}` in cue.mod/module.cue",
+            declared.module, release.major, release.major
         )))
     }
 
     fn publish_blocking(&self, ctx: &BackendContext) -> Result<PublishResult> {
         let module_cue = self.config.root.join("cue.mod/module.cue");
-        let declared = declared_module(&module_cue)?;
-        if let Some(expected) = &self.config.module
-            && declared.split('@').next() != Some(expected.as_str())
-        {
-            return Err(Error::backend(
-                BACKEND,
-                format!("cue.mod/module.cue declares `{declared}`, not `{expected}`"),
-                Some("Fix release.backends.cue.module or the module file".to_string()),
-            ));
+        let declared = declared_module(&module_cue)?.module;
+        if let Some(expected) = &self.config.module {
+            check_expected_module(&declared, expected)?;
         }
 
         let scratch = tempfile::Builder::new()
@@ -166,6 +164,7 @@ impl CueRegistryBackend {
                     version: &version,
                     dry_run: ctx.dry_run,
                     registry: &registry,
+                    expected_module: self.config.module.as_deref(),
                 })?;
                 (published.files.len(), Some(published.files))
             }
@@ -299,8 +298,10 @@ fn backend_error(message: String) -> Error {
     Error::backend(BACKEND, message, None)
 }
 
-/// The `module:` value of `cue.mod/module.cue`.
-fn declared_module(module_cue: &Path) -> Result<String> {
+/// `cue.mod/module.cue`, read by the module file parser the evaluator and the
+/// publisher use, so that formatting, comments and fields such as `custom` can
+/// never change which module a release believes it is publishing.
+fn declared_module(module_cue: &Path) -> Result<ModuleFile> {
     let text = fs::read_to_string(module_cue).map_err(|e| {
         Error::backend(
             BACKEND,
@@ -308,13 +309,33 @@ fn declared_module(module_cue: &Path) -> Result<String> {
             Some("Run from the root of a CUE module".to_string()),
         )
     })?;
-    text.lines()
-        .find_map(|line| {
-            let value = line.trim().strip_prefix("module:")?.trim();
-            Some(value.trim_matches('"').to_string())
-        })
-        .filter(|module| !module.is_empty())
-        .ok_or_else(|| backend_error(format!("{} has no `module:` field", module_cue.display())))
+    parse_module_file(module_cue, &text)
+}
+
+/// Parse the text of a `cue.mod/module.cue`.
+pub(super) fn parse_module_file(module_cue: &Path, text: &str) -> Result<ModuleFile> {
+    let parsed = CueModFileParser
+        .parse_non_strict(module_cue, text)
+        .map_err(|e| backend_error(format!("{}: {e}", module_cue.display())))?;
+    if parsed.module.is_empty() {
+        return Err(backend_error(format!(
+            "{} has no `module:` field",
+            module_cue.display()
+        )));
+    }
+    Ok(parsed)
+}
+
+/// Refuse a module path that is not the one the release configuration names.
+pub(super) fn check_expected_module(declared: &str, expected: &str) -> Result<()> {
+    if declared.split('@').next() == Some(expected) {
+        return Ok(());
+    }
+    Err(Error::backend(
+        BACKEND,
+        format!("cue.mod/module.cue declares `{declared}`, not `{expected}`"),
+        Some("Fix release.backends.cue.module or the module file".to_string()),
+    ))
 }
 
 /// Writes `HEAD` of the repository at `root` into `dest` and commits it there

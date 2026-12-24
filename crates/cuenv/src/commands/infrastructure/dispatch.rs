@@ -160,14 +160,11 @@ pub(super) async fn dispatch(
             fence,
             ..
         } => {
-            context
-                .interrupts
-                .until_interrupted(super::state_actions::unlock(
-                    context,
-                    lock_identifier.as_deref(),
-                    *fence,
-                ))
-                .await?
+            // Releasing a lock is a write whose outcome nobody can see if the
+            // request is dropped, so the command runs to its end.
+            let settling = context.interrupts.settling("unlock");
+            super::state_actions::unlock(context, lock_identifier.as_deref(), *fence).await?;
+            settling.finish(context.invocation)
         }
         InfrastructureAction::Plan => super::apply::plan(context, inputs).await,
         InfrastructureAction::Import {

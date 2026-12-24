@@ -299,6 +299,10 @@ impl JsonExporter {
         w.write_byte(b'[')?;
         let pretty = self.options.pretty && self.options.indent > 0;
         let child_indent = (depth + 1) * self.options.indent;
+        let elided_here = self
+            .options
+            .elided_lists
+            .filter(|elided| path.and_then(PathNode::field_label) == Some(elided.list_field));
 
         for i in 0..len {
             if i > 0 {
@@ -310,6 +314,25 @@ impl JsonExporter {
             }
             if let Some(elem) = value.list_elem(i) {
                 let elem_path = PathNode::index(path, i);
+                if let Some(elided) = elided_here
+                    && let Some(identity) = elided.identity(elem)
+                {
+                    let label = elided.identity_field;
+                    // The element names a definition written where it is
+                    // declared: write what names it, not the definition.
+                    w.write_byte(b'{')?;
+                    write_json_string(w, label, EscapeHtml::No)?;
+                    w.write_byte(b':')?;
+                    let identity_path = PathNode::field(Some(&elem_path), label);
+                    self.write_value(JsonExporterWriteValueArgs {
+                        value: identity,
+                        w,
+                        depth: depth + 2,
+                        path: Some(&identity_path),
+                    })?;
+                    w.write_byte(b'}')?;
+                    continue;
+                }
                 self.write_value(JsonExporterWriteValueArgs {
                     value: elem,
                     w,
@@ -382,9 +405,9 @@ pub(crate) fn write_json_string<W: FormatWriter + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::options::{Lenient, TrailingNewline};
+    use crate::options::{ElidedLists, Lenient, TrailingNewline};
     use rscue_core::value::Required;
-    use rscue_core::{MaterializedStruct, MaterializedValue};
+    use rscue_core::{MaterializedList, MaterializedStruct, MaterializedValue};
 
     #[test]
     fn json_string_escaping_and_custom_indent() {
@@ -415,6 +438,93 @@ mod tests {
         .export_to_string(&obj)
         .unwrap();
         assert_eq!(out, "{\n  \"k\": 1\n}");
+    }
+
+    fn task(name: &str, depends_on: Vec<MaterializedValue>) -> MaterializedValue {
+        let reference = MaterializedStruct::new()
+            .with_field("kind", MaterializedValue::string("task"))
+            .with_field("name", MaterializedValue::string(name));
+        MaterializedValue::Struct(
+            MaterializedStruct::new()
+                .with_field("command", MaterializedValue::string("echo"))
+                .with_field("cuenvRef", MaterializedValue::Struct(reference))
+                .with_field(
+                    "dependsOn",
+                    MaterializedValue::List(MaterializedList::closed(depends_on)),
+                ),
+        )
+    }
+
+    fn elided() -> JsonOptions {
+        JsonOptions::compact().with_elided_lists(ElidedLists {
+            list_field: "dependsOn",
+            identity_field: "cuenvRef",
+        })
+    }
+
+    #[test]
+    fn a_list_of_shared_definitions_is_written_as_their_identities() {
+        let base = task("base", vec![]);
+        let left = task("left", vec![base.clone()]);
+        let right = task("right", vec![base]);
+        let top = task("top", vec![left, right]);
+
+        let whole = JsonExporter::new(JsonOptions::compact())
+            .export_to_string(&top)
+            .unwrap();
+        let named = JsonExporter::new(elided()).export_to_string(&top).unwrap();
+
+        assert!(whole.matches("\"command\"").count() == 5, "{whole}");
+        assert_eq!(
+            named,
+            concat!(
+                "{\"command\":\"echo\",",
+                "\"cuenvRef\":{\"kind\":\"task\",\"name\":\"top\"},",
+                "\"dependsOn\":[",
+                "{\"cuenvRef\":{\"kind\":\"task\",\"name\":\"left\"}},",
+                "{\"cuenvRef\":{\"kind\":\"task\",\"name\":\"right\"}}]}"
+            )
+        );
+    }
+
+    #[test]
+    fn an_element_without_a_name_or_in_another_list_is_written_whole() {
+        // An inline task has no name: it is its own definition.
+        let inline = task("", vec![]);
+        let top = task("top", vec![inline]);
+        let out = JsonExporter::new(elided()).export_to_string(&top).unwrap();
+        assert!(
+            out.contains("\"command\":\"echo\",\"cuenvRef\":{\"kind\":\"task\",\"name\":\"\"}")
+        );
+
+        // Only the named list is elided.
+        let other = MaterializedValue::Struct(MaterializedStruct::new().with_field(
+            "inputs",
+            MaterializedValue::List(MaterializedList::closed(vec![task("base", vec![])])),
+        ));
+        let out = JsonExporter::new(elided())
+            .export_to_string(&other)
+            .unwrap();
+        assert!(out.contains("\"command\":\"echo\""), "{out}");
+    }
+
+    #[test]
+    fn a_deep_diamond_is_written_in_linear_size() {
+        // The test's own value is a tree, so it doubles with each layer too;
+        // a few layers show the difference without exhausting memory.
+        let mut layer = vec![task("a0", vec![]), task("b0", vec![])];
+        for depth in 1..=9 {
+            let a = task(&format!("a{depth}"), layer.clone());
+            let b = task(&format!("b{depth}"), layer);
+            layer = vec![a, b];
+        }
+        let top = task("top", layer);
+        let whole = JsonExporter::new(JsonOptions::compact())
+            .export_to_string(&top)
+            .unwrap();
+        let named = JsonExporter::new(elided()).export_to_string(&top).unwrap();
+        assert!(whole.len() > 100_000, "{} bytes", whole.len());
+        assert!(named.len() < 300, "{} bytes", named.len());
     }
 
     #[test]

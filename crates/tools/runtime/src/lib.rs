@@ -12,6 +12,7 @@
 //! `cuenv_core::Error`) and is re-exported for convenience.
 
 pub mod activation;
+mod cache_entry;
 mod provider;
 mod registry;
 
@@ -20,6 +21,7 @@ pub use activation::{
     ToolActivationSource, ToolActivationStep, apply_resolved_tool_activation,
     resolve_tool_activation, validate_tool_activation,
 };
+pub use cache_entry::{ProducedFile, ToolCacheEntry, ToolCacheKey};
 pub use cuenv_core::ToolError;
 pub use provider::{
     Arch, FetchedTool, Os, Platform, ResolvedTool, ToolExtract, ToolOptions, ToolProvider,

@@ -164,9 +164,16 @@ pub fn inject_embeds_in_package<F: FileSystem>(
         hir,
         file_embed_enabled,
         visited_structs: FxHashSet::default(),
+        embedded_bytes: 0,
     };
     injector.visit_struct(pkg.root_struct)
 }
+
+/// The most one embedded file may hold.
+const MAX_EMBED_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The most the embedded files of one package may hold together.
+const MAX_EMBED_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 
 struct PackageEmbedInjector<'ctx, 'hir, F: FileSystem> {
     fs: &'ctx F,
@@ -175,6 +182,8 @@ struct PackageEmbedInjector<'ctx, 'hir, F: FileSystem> {
     hir: &'hir mut HirArena,
     file_embed_enabled: FxHashMap<FileId, bool>,
     visited_structs: FxHashSet<HirStructId>,
+    /// Bytes read for this package's embeds so far.
+    embedded_bytes: u64,
 }
 
 struct PackageEmbedInjectorResolveEmbedGlobArgs<'a0, 'a1, 'a2> {
@@ -427,9 +436,7 @@ impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
                         "@embed file {rel_path:?} is a directory"
                     )));
                 }
-                let data = self.fs.read_bytes(&target_path).map_err(|error| {
-                    EvalError::Embed(format!("@embed file {rel_path:?}: {error}"))
-                })?;
+                let data = self.read_embedded(&target_path, rel_path)?;
                 let effective_kind = infer_embed_kind(&target_path, spec.kind.as_deref())?;
                 decode_embed_bytes(DecodeEmbedBytesArgs {
                     bytes: &data,
@@ -447,6 +454,61 @@ impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
                 })
             }
         }
+    }
+
+    /// Read one embedded file, keeping every read inside the module.
+    ///
+    /// The path was checked lexically; this checks what it names on disk. The
+    /// file is read through its resolved location, which must lie under the
+    /// module root (a link into the module is fine, one out of it is not), must
+    /// be a regular file, and counts against a per-file and a per-package
+    /// byte limit before and while it is read.
+    fn read_embedded(&mut self, path: &Path, label: &str) -> Result<Vec<u8>, EvalError> {
+        let embed_error =
+            |message: String| EvalError::Embed(format!("@embed {label:?}: {message}"));
+        let physical = self
+            .fs
+            .canonicalize(path)
+            .map_err(|error| embed_error(error.to_string()))?;
+        let root = self
+            .fs
+            .canonicalize(self.module_root)
+            .map_err(|error| embed_error(error.to_string()))?;
+        if !physical.starts_with(&root) {
+            return Err(embed_error("resolves outside the module root".to_owned()));
+        }
+        let len = match self.fs.symlink_metadata(&physical) {
+            Ok(rscue_core::vfs::FileMetadata::File { len }) => len,
+            Ok(_) => return Err(embed_error("is not a regular file".to_owned())),
+            Err(error) => return Err(embed_error(error.to_string())),
+        };
+        if len > MAX_EMBED_FILE_BYTES {
+            return Err(embed_error(format!(
+                "is {len} bytes, over the {MAX_EMBED_FILE_BYTES} byte limit for one embedded file"
+            )));
+        }
+        let total = self.embedded_bytes.saturating_add(len);
+        if total > MAX_EMBED_PACKAGE_BYTES {
+            return Err(embed_error(format!(
+                "would bring the package's embedded files to {total} bytes, over the \
+                 {MAX_EMBED_PACKAGE_BYTES} byte limit"
+            )));
+        }
+        // Read one byte past the limit: a file that grew since it was measured
+        // is refused, not truncated.
+        let limit = usize::try_from(MAX_EMBED_FILE_BYTES.saturating_add(1)).unwrap_or(usize::MAX);
+        let data = self
+            .fs
+            .read_bytes_limited(&physical, limit)
+            .map_err(|error| embed_error(error.to_string()))?;
+        let read = u64::try_from(data.len()).unwrap_or(u64::MAX);
+        if read > MAX_EMBED_FILE_BYTES {
+            return Err(embed_error(format!(
+                "grew past the {MAX_EMBED_FILE_BYTES} byte limit while it was read"
+            )));
+        }
+        self.embedded_bytes = self.embedded_bytes.saturating_add(read);
+        Ok(data)
     }
 
     fn resolve_embed_glob(
@@ -494,9 +556,7 @@ impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
         let mut hir_fields = Vec::with_capacity(matched.len());
         let mut hir_decls = Vec::with_capacity(matched.len());
         for (rel_key, file_path) in matched {
-            let data = self.fs.read_bytes(&file_path).map_err(|error| {
-                EvalError::Embed(format!("@embed glob file {rel_key:?}: {error}"))
-            })?;
+            let data = self.read_embedded(&file_path, &rel_key)?;
             let effective_kind = infer_embed_kind(&file_path, spec.kind.as_deref())?;
             let val_expr = decode_embed_bytes(DecodeEmbedBytesArgs {
                 bytes: &data,
@@ -1089,7 +1149,8 @@ fn end_of_cue_string(body: &str, start: usize) -> usize {
             pos += 2;
             continue;
         }
-        if body[pos..].starts_with(&closing) {
+        // Compare bytes: `pos` may sit inside a multi-byte character.
+        if bytes[pos..].starts_with(closing.as_bytes()) {
             return pos + closing.len() - 1;
         }
         pos += 1;
@@ -1166,6 +1227,173 @@ mod tests {
             json,
             r#"{"j":{"port":8080,"ok":true},"y":{"name":"api","count":3},"l":[{"id":1},{"id":2}],"t":"hello embed","b":"AQL/"}"#
         );
+    }
+
+    /// A quoted embed argument holding non-ASCII text, and an attribute that
+    /// ends inside one, are read as text, not split mid-character.
+    #[test]
+    fn embed_quoted_unicode_file_names_do_not_panic() {
+        let fs = MemoryFileSystem::new()
+            .with_file("/proj/cue.mod/module.cue", "module: \"example.com/proj\"\nlanguage: version: \"v0.18.0\"\n")
+            .with_file(
+                "/proj/main.cue",
+                "@extern(embed)\npackage proj\n\nt: string @embed(file=\"café.txt\")\nu: string @embed(file=\"naïve/ünï.txt\", type=text)\n",
+            )
+            .with_file("/proj/café.txt", "one")
+            .with_file("/proj/naïve/ünï.txt", "two");
+
+        let json = eval_json(fs, "/proj").expect("quoted Unicode names embed");
+        assert_eq!(json, r#"{"t":"one","u":"two"}"#);
+    }
+
+    /// A module on the real file system under a fresh directory.
+    #[cfg(unix)]
+    struct DiskModule {
+        root: std::path::PathBuf,
+        outside: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl DiskModule {
+        fn new(name: &str, main: &str) -> Self {
+            let base = std::env::temp_dir().join(format!(
+                "rscue-embed-{name}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = std::fs::remove_dir_all(&base);
+            let root = base.join("proj");
+            let outside = base.join("outside");
+            std::fs::create_dir_all(root.join("cue.mod")).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(
+                root.join("cue.mod/module.cue"),
+                "module: \"example.com/proj\"\nlanguage: version: \"v0.18.0\"\n",
+            )
+            .unwrap();
+            std::fs::write(root.join("main.cue"), main).unwrap();
+            Self { root, outside }
+        }
+
+        fn eval(&self) -> Result<String, String> {
+            let evaluator = CueEvaluator::new();
+            let out = evaluator
+                .eval_fs(CueEvaluatorEvalFsArgs {
+                    fs: rscue_core::OsFileSystem,
+                    work_dir: &self.root,
+                    targets: &[],
+                    options: &EvalOptions::default(),
+                })
+                .map_err(|error| error.to_string())?;
+            if out.has_errors() {
+                return Err(format!("{:?}", out.diagnostics));
+            }
+            Ok(
+                JsonExporter::new(
+                    JsonOptions::compact().with_trailing_newline(TrailingNewline::No),
+                )
+                .export_to_string(&out.value)
+                .expect("json export"),
+            )
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for DiskModule {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.root.parent().unwrap());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embed_follows_a_link_that_stays_inside_the_module() {
+        let module = DiskModule::new(
+            "inside",
+            "@extern(embed)\npackage proj\n\nt: string @embed(file=\"link.txt\")\n",
+        );
+        std::fs::write(module.root.join("real.txt"), "inside").unwrap();
+        std::os::unix::fs::symlink("real.txt", module.root.join("link.txt")).unwrap();
+        assert_eq!(module.eval().unwrap(), r#"{"t":"inside"}"#);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embed_refuses_a_link_that_leaves_the_module() {
+        let module = DiskModule::new(
+            "escape",
+            "@extern(embed)\npackage proj\n\nt: string @embed(file=\"link.txt\")\n",
+        );
+        std::fs::write(module.outside.join("secret.txt"), "outside").unwrap();
+        std::os::unix::fs::symlink(
+            module.outside.join("secret.txt"),
+            module.root.join("link.txt"),
+        )
+        .unwrap();
+        let error = module
+            .eval()
+            .expect_err("a link out of the module is refused");
+        assert!(error.contains("outside the module root"), "{error}");
+        assert!(!error.contains("outside\""), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embed_refuses_a_path_through_a_linked_directory_that_leaves_the_module() {
+        let module = DiskModule::new(
+            "dirlink",
+            "@extern(embed)\npackage proj\n\nt: string @embed(file=\"data/secret.txt\")\n",
+        );
+        std::fs::write(module.outside.join("secret.txt"), "outside").unwrap();
+        std::os::unix::fs::symlink(&module.outside, module.root.join("data")).unwrap();
+        let error = module
+            .eval()
+            .expect_err("a linked directory out of the module");
+        assert!(error.contains("outside the module root"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embed_refuses_a_file_over_the_size_limit_without_reading_it() {
+        let module = DiskModule::new(
+            "big",
+            "@extern(embed)\npackage proj\n\nt: string @embed(file=\"big.txt\")\n",
+        );
+        // Sparse: the length is real, the blocks are not.
+        std::fs::File::create(module.root.join("big.txt"))
+            .unwrap()
+            .set_len(super::MAX_EMBED_FILE_BYTES + 1)
+            .unwrap();
+        let error = module.eval().expect_err("an oversized file is refused");
+        assert!(error.contains("byte limit"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embed_refuses_a_special_file() {
+        let module = DiskModule::new(
+            "special",
+            "@extern(embed)\npackage proj\n\nt: string @embed(file=\"link\")\n",
+        );
+        // /dev/zero would read forever, and it is outside the module anyway.
+        std::os::unix::fs::symlink("/dev/zero", module.root.join("link")).unwrap();
+        assert!(module.eval().is_err());
+    }
+
+    #[test]
+    fn splitting_attribute_arguments_never_cuts_a_character() {
+        for body in [
+            "file=\"café\"",
+            "file=\"ünï",
+            "file=#\"é\"#, type=text",
+            "file='ü\\'",
+            "é",
+            "file=\"\\é\"",
+        ] {
+            // Every piece must be a valid slice of the body; the call must return.
+            let pieces = super::split_attribute_arguments(body);
+            assert!(pieces.iter().all(|piece| body.contains(piece)), "{body:?}");
+        }
     }
 
     #[test]

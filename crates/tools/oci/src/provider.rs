@@ -9,11 +9,12 @@
 use async_trait::async_trait;
 use cuenv_core::Result;
 use cuenv_tool_runtime::{
-    Arch as CoreArch, FetchedTool, Os as CoreOs, Platform as CorePlatform, ResolvedTool,
-    ToolOptions, ToolProvider, ToolResolveRequest, ToolSource,
+    Arch as CoreArch, FetchedTool, Os as CoreOs, Platform as CorePlatform, ProducedFile,
+    ResolvedTool, ToolCacheEntry, ToolCacheKey, ToolOptions, ToolProvider, ToolResolveRequest,
+    ToolSource,
 };
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tokio::io::AsyncReadExt;
 use tracing::{debug, info};
 
@@ -56,14 +57,18 @@ impl OciToolProvider {
         }
     }
 
-    /// Per-tool, per-version, per-digest cache root.
-    ///
-    /// Binaries land at `<cache>/oci/<digest>/<binary_name>` so that the
-    /// directory is addressable on PATH and downloads dedupe across tools
-    /// that point at the same digest.
-    fn binary_cache_dir(options: &ToolOptions, digest: &str) -> PathBuf {
-        let sanitized = sanitize_digest(digest);
-        options.cache_dir().join("oci").join(sanitized)
+    /// The cache entry for a resolved tool: one directory per image, path,
+    /// version and platform. The binary lands at `<entry>/<binary_name>`, and
+    /// the entry records the registry digest it was pulled at, so a tag that
+    /// moved is pulled again and files of another image are never reused.
+    fn cache_entry(resolved: &ResolvedTool, options: &ToolOptions) -> ToolCacheEntry {
+        ToolCacheEntry::new(&ToolCacheKey {
+            cache_root: &options.cache_dir(),
+            name: &resolved.name,
+            version: &resolved.version,
+            platform: &resolved.platform.to_string(),
+            source: &resolved.source,
+        })
     }
 
     /// Translate a core platform to the OCI registry platform shape used by
@@ -159,18 +164,26 @@ impl ToolProvider for OciToolProvider {
                 ))
             })?;
 
-        let cache_dir = Self::binary_cache_dir(options, &resolved_image.digest);
-        let final_path = cache_dir.join(binary_name);
+        let entry = Self::cache_entry(resolved, options);
+        let final_path = entry.dir().join(binary_name);
 
-        if !options.force_refetch && final_path.exists() {
-            debug!(?final_path, "Tool already cached");
-            let sha256 = compute_file_sha256(&final_path).await?;
+        // A hit is this image's file, pulled at the digest the tag resolves to
+        // now, still a regular executable file of the size it was recorded at.
+        if !options.force_refetch
+            && entry.cached_source_digest().as_deref() == Some(resolved_image.digest.as_str())
+            && let Some(cached) = entry.cached_files()
+            && let Some(cached_path) = cached.first()
+        {
+            debug!(?cached_path, "Tool already cached");
+            let sha256 = compute_file_sha256(cached_path).await?;
             return Ok(FetchedTool {
                 name: resolved.name.clone(),
-                binary_path: final_path,
+                binary_path: cached_path.clone(),
                 sha256,
             });
         }
+        // Nothing of an earlier pull is trusted while this one changes files.
+        entry.invalidate()?;
 
         // Pull layers via the shared blob cache and extract.
         let oci_cache = OciCache::default();
@@ -201,6 +214,13 @@ impl ToolProvider for OciToolProvider {
         })?;
 
         ensure_executable(&final_path)?;
+        entry.commit(
+            &[ProducedFile {
+                path: &final_path,
+                executable: true,
+            }],
+            Some(&resolved_image.digest),
+        )?;
 
         let sha256 = compute_file_sha256(&final_path).await?;
         info!(
@@ -218,30 +238,12 @@ impl ToolProvider for OciToolProvider {
     }
 
     fn is_cached(&self, resolved: &ResolvedTool, options: &ToolOptions) -> bool {
-        // Without a manifest round-trip we cannot know the resolved digest at
-        // cache-check time. Probe every digest directory we might have written
-        // for this tool. This stays consistent with the cache layout in
-        // `fetch` and avoids any network call.
-        let ToolSource::Oci { path, .. } = &resolved.source else {
-            return false;
-        };
-        let binary_name = Self::binary_name_for(path);
-
-        let root = options.cache_dir().join("oci");
-        let Ok(entries) = std::fs::read_dir(&root) else {
-            return false;
-        };
-
-        entries
-            .filter_map(std::result::Result::ok)
-            .any(|entry| entry.path().join(binary_name).exists())
+        // The registry digest is not known without the network, so this
+        // cannot say whether a moved tag would pull again; it says whether
+        // this image's file, recorded by an earlier pull, is intact.
+        matches!(resolved.source, ToolSource::Oci { .. })
+            && Self::cache_entry(resolved, options).is_cached()
     }
-}
-
-/// Replace characters that are not safe for directory names (e.g., `:`)
-/// while keeping the digest recognizable.
-fn sanitize_digest(digest: &str) -> String {
-    digest.replace(':', "_")
 }
 
 /// Ensure a file is executable on Unix hosts.
@@ -278,6 +280,7 @@ async fn compute_file_sha256(path: &Path) -> Result<String> {
 mod tests {
     use super::*;
     use cuenv_tool_runtime::{Arch, Os, Platform};
+    use std::path::PathBuf;
     use tempfile::TempDir;
 
     #[test]
@@ -325,20 +328,6 @@ mod tests {
         );
         assert_eq!(OciToolProvider::binary_name_for("tool"), "tool");
         assert_eq!(OciToolProvider::binary_name_for("/bin/jq"), "jq");
-    }
-
-    #[test]
-    fn test_sanitize_digest_replaces_colon() {
-        assert_eq!(sanitize_digest("sha256:abc"), "sha256_abc");
-        assert_eq!(sanitize_digest("abc"), "abc");
-    }
-
-    #[test]
-    fn test_binary_cache_dir_uses_sanitized_digest() {
-        let temp = TempDir::new().unwrap();
-        let options = ToolOptions::new().with_cache_dir(temp.path().to_path_buf());
-        let dir = OciToolProvider::binary_cache_dir(&options, "sha256:deadbeef");
-        assert_eq!(dir, temp.path().join("oci").join("sha256_deadbeef"));
     }
 
     #[tokio::test]
@@ -444,26 +433,99 @@ mod tests {
         assert!(!provider.is_cached(&resolved, &options));
     }
 
+    fn oci_tool(image: &str, path: &str, platform: Platform) -> ResolvedTool {
+        ResolvedTool {
+            name: "tool".to_string(),
+            version: "1.0".to_string(),
+            platform,
+            source: ToolSource::Oci {
+                image: image.to_string(),
+                path: path.to_string(),
+            },
+        }
+    }
+
+    fn pulled_like(resolved: &ResolvedTool, options: &ToolOptions, digest: &str) -> PathBuf {
+        let entry = OciToolProvider::cache_entry(resolved, options);
+        let binary = entry.dir().join("tool");
+        std::fs::create_dir_all(entry.dir()).unwrap();
+        std::fs::write(&binary, b"#!/bin/sh\n").unwrap();
+        ensure_executable(&binary).unwrap();
+        entry
+            .commit(
+                &[ProducedFile {
+                    path: &binary,
+                    executable: true,
+                }],
+                Some(digest),
+            )
+            .unwrap();
+        binary
+    }
+
     #[test]
-    fn test_is_cached_true_when_binary_present() {
+    fn test_is_cached_true_when_this_image_was_pulled() {
         let provider = OciToolProvider::new();
         let temp = TempDir::new().unwrap();
         let options = ToolOptions::new().with_cache_dir(temp.path().to_path_buf());
+        let resolved = oci_tool(
+            "ghcr.io/x/y:1",
+            "/usr/local/bin/tool",
+            Platform::new(Os::Linux, Arch::Arm64),
+        );
+        assert!(!provider.is_cached(&resolved, &options));
 
-        let bin_dir = temp.path().join("oci").join("sha256_abc");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        std::fs::write(bin_dir.join("tool"), b"#!/bin/sh\n").unwrap();
-
-        let resolved = ResolvedTool {
-            name: "tool".to_string(),
-            version: "1.0".to_string(),
-            platform: Platform::new(Os::Linux, Arch::Arm64),
-            source: ToolSource::Oci {
-                image: "ghcr.io/x/y:1".to_string(),
-                path: "/usr/local/bin/tool".to_string(),
-            },
-        };
+        pulled_like(&resolved, &options, "sha256:abc");
         assert!(provider.is_cached(&resolved, &options));
+        assert_eq!(
+            OciToolProvider::cache_entry(&resolved, &options)
+                .cached_source_digest()
+                .as_deref(),
+            Some("sha256:abc")
+        );
+    }
+
+    #[test]
+    fn a_binary_of_the_same_name_from_another_image_is_not_a_hit() {
+        let provider = OciToolProvider::new();
+        let temp = TempDir::new().unwrap();
+        let options = ToolOptions::new().with_cache_dir(temp.path().to_path_buf());
+        let arm = Platform::new(Os::Linux, Arch::Arm64);
+        let pulled = oci_tool("ghcr.io/x/y:1", "/usr/local/bin/tool", arm.clone());
+        pulled_like(&pulled, &options, "sha256:abc");
+
+        // Another image, another path in the image and another platform are
+        // each a different file, whatever its name.
+        assert!(!provider.is_cached(
+            &oci_tool("ghcr.io/other/image:1", "/usr/local/bin/tool", arm.clone()),
+            &options
+        ));
+        assert!(!provider.is_cached(&oci_tool("ghcr.io/x/y:1", "/opt/tool", arm), &options));
+        assert!(!provider.is_cached(
+            &oci_tool(
+                "ghcr.io/x/y:1",
+                "/usr/local/bin/tool",
+                Platform::new(Os::Linux, Arch::X86_64)
+            ),
+            &options
+        ));
+    }
+
+    #[test]
+    fn test_is_cached_false_when_the_binary_is_not_an_executable_file() {
+        let provider = OciToolProvider::new();
+        let temp = TempDir::new().unwrap();
+        let options = ToolOptions::new().with_cache_dir(temp.path().to_path_buf());
+        let resolved = oci_tool(
+            "ghcr.io/x/y:1",
+            "/usr/local/bin/tool",
+            Platform::new(Os::Linux, Arch::Arm64),
+        );
+        let binary = pulled_like(&resolved, &options, "sha256:abc");
+
+        std::fs::remove_file(&binary).unwrap();
+        std::fs::create_dir(&binary).unwrap();
+        assert!(!provider.is_cached(&resolved, &options));
     }
 
     #[test]

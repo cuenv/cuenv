@@ -481,7 +481,7 @@ fn split_assign_outside_quotes<'a>(s: &'a str, op: &str) -> Option<(&'a str, &'a
             b'`' if !in_dq => in_bt = !in_bt,
             b'(' if !in_dq && !in_bt => depth += 1,
             b')' if !in_dq && !in_bt => depth = depth.saturating_sub(1),
-            _ if !in_dq && !in_bt && depth == 0 && s[i..].starts_with(op) => {
+            _ if !in_dq && !in_bt && depth == 0 && bytes[i..].starts_with(op.as_bytes()) => {
                 if op == "="
                     && (bytes.get(i + 1) == Some(&b'=')
                         || (i > 0 && matches!(bytes[i - 1], b':' | b'!' | b'<' | b'>' | b'=')))
@@ -605,7 +605,14 @@ fn lex_exprs(s: &str) -> Result<Vec<Expr>, ValidatorError> {
                             b't' => unescaped.push('\t'),
                             b'\\' => unescaped.push('\\'),
                             b'"' => unescaped.push('"'),
-                            other => unescaped.push(other as char),
+                            other if other.is_ascii() => unescaped.push(other as char),
+                            _ => {
+                                // The escaped character is a whole UTF-8 sequence:
+                                // taking its first byte alone would split it.
+                                let ch = s[i..].chars().next().expect("utf8");
+                                unescaped.push(ch);
+                                i += ch.len_utf8() - 1;
+                            }
                         }
                         i += 1;
                     } else {

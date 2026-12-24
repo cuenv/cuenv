@@ -15,6 +15,7 @@ use rscue_parser::ast::{
     AstArena, Decl, EmbeddingKind, Expr, ExprId, FieldLabel, FieldLabelKind, Selector,
 };
 
+use super::export::DEPENDENCY_LISTS;
 use super::refs;
 use super::render::relative_file;
 use crate::module::FieldMeta;
@@ -250,14 +251,38 @@ impl DefinitionWalk<'_> {
                 }
             }
             ValueKind::List => {
+                let named = path.rsplit('.').next() == Some(DEPENDENCY_LISTS.list_field);
                 for (index, child) in value.iter_list().enumerate() {
                     let child_path = format!("{path}[{index}]");
                     self.define(&child_path, value.list_elem_span(index));
                     self.derive(&child_path, value.list_elem_reference(index));
+                    // The export writes a dependency as its identity only, so
+                    // that is all there is to describe: walking the whole
+                    // definition would repeat it once for every path that
+                    // reaches it.
+                    if named && DEPENDENCY_LISTS.identity(child).is_some() {
+                        self.visit_field(child, &child_path, DEPENDENCY_LISTS.identity_field);
+                        continue;
+                    }
                     self.visit(child, &child_path);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Describes the field `label` of the struct `value` and what is below
+    /// it, as [`Self::visit`] describes a field of a struct.
+    fn visit_field(&mut self, value: &dyn ValueView, path: &str, label: &str) {
+        let value = value.default_view().unwrap_or(value);
+        for (info, child) in value.iter_fields() {
+            if info.label != label {
+                continue;
+            }
+            let child_path = join(path, &info.label);
+            self.define(&child_path, info.span);
+            self.derive(&child_path, info.reference);
+            self.visit(child, &child_path);
         }
     }
 

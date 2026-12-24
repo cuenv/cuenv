@@ -3,14 +3,32 @@
 use std::collections::BTreeMap;
 
 use rscue_core::ValueView;
-use rscue_export::{ExportError, Exporter, JsonExporter, JsonOptions, Lenient};
+use rscue_export::{ElidedLists, ExportError, Exporter, JsonExporter, JsonOptions, Lenient};
 
 use super::paths::{CuePath, Lookup, lookup};
 
+/// The lists whose entries are written as the definitions they name: the
+/// export, and the source metadata that describes the export, agree on them.
+pub(super) const DEPENDENCY_LISTS: ElidedLists = ElidedLists {
+    list_field: "dependsOn",
+    identity_field: "cuenvRef",
+};
+
 /// The export every instance gets: compact JSON where a value that is not
 /// concrete yet (an undefined reference, a missing required field) is `null`.
+///
+/// A `dependsOn` entry that is a definition with a name (`cuenvRef`) is written
+/// as that identity only. Dependencies are the definitions themselves in CUE,
+/// so writing each one whole repeats a definition once for every path that
+/// reaches it: a diamond of dependencies doubles the output with every layer.
+/// What names the dependency is all anyone reading the list needs; the
+/// definition is exported where it is declared.
 fn lenient_exporter() -> JsonExporter {
-    JsonExporter::new(JsonOptions::compact().with_lenient(Lenient::Yes))
+    JsonExporter::new(
+        JsonOptions::compact()
+            .with_lenient(Lenient::Yes)
+            .with_elided_lists(DEPENDENCY_LISTS),
+    )
 }
 
 /// Exports `value` as compact JSON, writing `null` for what is not concrete.

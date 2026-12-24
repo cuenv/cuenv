@@ -55,7 +55,7 @@ pub use state::{
     ResourceAddress, RestoreRequest, StateChange, StateLock, StateSize, StateStore,
     StateTransaction, StoredTenant, TenantImport, TenantLock, TursoConfiguration, TursoStateStore,
 };
-pub use tenant::{ProjectInstance, TenantKey, read_module_path};
+pub use tenant::{ProjectInstance, TenantKey};
 
 /// The in-process fake S3 server, for tests of crates that drive the
 /// object store.
