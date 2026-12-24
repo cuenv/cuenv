@@ -32,6 +32,7 @@
 //!         check: false,
 //!         diff: false,
 //!     },
+//!     formatter: None,
 //! })?;
 //! assert!(result.drift_paths.is_empty());
 //! # Ok(())
@@ -41,7 +42,9 @@
 #![warn(missing_docs)]
 
 mod content;
+mod destination;
 mod gitignore;
+mod publish;
 mod sync;
 
-pub use sync::{SyncOptions, SyncRequest, SyncResult, sync_files};
+pub use sync::{ContentFormatter, SyncOptions, SyncRequest, SyncResult, sync_files};

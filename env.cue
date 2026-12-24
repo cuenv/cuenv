@@ -397,6 +397,10 @@ schema.#Project & {
 
 			release: {
 				environment: "production"
+				// A second run never cancels a release that is part-way through
+				// publishing: an upload cut off by the next run leaves a release
+				// with some assets, and the retry has to reconcile them.
+				concurrency: cancelInProgress: false
 				when: {
 					release: ["published"]
 					manual: tag_name: {
