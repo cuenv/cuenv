@@ -105,6 +105,7 @@ on:
     - scripts/ci/fuzz.sh
     - scripts/ci/fuzz.sh/**
     - specs/quint/**
+    - tests/schema-compat/**
     - tools/function-enum/Cargo.lock
     - tools/function-enum/Cargo.lock/**
     - tools/function-enum/Cargo.toml
@@ -215,6 +216,7 @@ on:
     - scripts/ci/fuzz.sh
     - scripts/ci/fuzz.sh/**
     - specs/quint/**
+    - tests/schema-compat/**
     - tools/function-enum/Cargo.lock
     - tools/function-enum/Cargo.lock/**
     - tools/function-enum/Cargo.toml
