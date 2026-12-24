@@ -2627,9 +2627,8 @@ impl cuenv_cas::ActionCache for RemoteOnly {
 
 #[tokio::test]
 async fn a_remote_result_whose_tree_and_root_disagree_is_a_miss() {
-    use cuenv_cas::CanonicalMessage;
-    use cuenv_cas::Cas;
     use cuenv_cas::message::{Directory, FileNode, Tree};
+    use cuenv_cas::{CanonicalMessage, Cas};
 
     let temp = TempDir::new().unwrap();
     let mut cache = make_cache(temp.path());
