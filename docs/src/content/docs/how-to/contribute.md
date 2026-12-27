@@ -163,9 +163,14 @@ Tartan pushes every branch and tag on to GitHub. A pull request opened on
 GitHub is landed through Tartan. The settings are in `tartan.cue` at the root of
 the repository.
 
-Tartan runs the `tartan` pipeline of `env.cue` for every branch: the whole
-`nix flake check`, built from source, because its machines don't reach the binary
-cache.
+Tartan runs four native `cuenv-build` pipelines from `env.cue`:
+
+- `tartan`: the whole `nix flake check` on every branch (replaces GitHub `cuenv-ci.yml`; built from source because Tartan's runners do not reach the binary cache).
+- `sync-check`: builds the checkout's own `cuenv` binary and runs `ci.sync-check-suite` (using the `sync-check` egress environment).
+- `advisories`: live RustSec audit daily and on pushes to `main`.
+- `fuzz`: nightly and manual coverage-guided fuzzing (using the `fuzz` egress environment).
+
+Extensions configured in `tartan.cue` enable `issues@0.13.0`, `pulls@0.6.0`, `cuenv-build@0.8.0`, `reviews@0.2.0`, `delivery@0.1.3`, `releases@0.2.0` (bare `{version}` tags), `environments@0.3.0`, `adr@0.1.0`, and `mirrors@0.2.0`. `openspec@0.4.0` is deferred because this repository has no `openspec/` directory. GitHub Actions retains `cuenv-darwin.yml`, `cuenv-arm.yml`, `cuenv-docs-preview.yml`, `cuenv-release-dry-run.yml`, `cuenv-release.yml`, and the hand-written `reflink.yml`.
 
 ### Coding Standards
 

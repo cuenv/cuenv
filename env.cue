@@ -119,7 +119,7 @@ schema.#Project & {
 		description: "Fails when a second identical run of a cached task is not a hit"
 		// Runs the cuenv on the host PATH against an empty cache directory.
 		hermetic: false
-		inputs: ["env.cue", "Cargo.toml", "scripts/ci/cache-hit-check.sh"]
+		inputs:   ["env.cue", "Cargo.toml", "scripts/ci/cache-hit-check.sh"]
 	}
 
 	// ============================================================================
@@ -134,13 +134,13 @@ schema.#Project & {
 		prePush: {
 			fmt: {
 				command: "cuenv"
-				args: ["fmt"]
-				inputs: ["crates/**", "apps/**", "tools/**", "**/*.cue", "nix/rustfmt.json"]
+				args:    ["fmt"]
+				inputs:  ["crates/**", "apps/**", "tools/**", "**/*.cue", "nix/rustfmt.json"]
 			}
 			"schema-docs": {
 				command: "cuenv"
-				args: ["task", "ci.schema-docs-check"]
-				inputs: _schemaDocsInputs
+				args:    ["task", "ci.schema-docs-check"]
+				inputs:  _schemaDocsInputs
 			}
 		}
 	}
@@ -165,13 +165,13 @@ schema.#Project & {
 		environment: production: {
 			// Only the docs deploy and preview tasks use the Cloudflare token.
 			CLOUDFLARE_API_TOKEN: {
-				value: schema.#OnePasswordRef & {ref: "op://cuenv-github/cloudflare/password"}
+				value:    schema.#OnePasswordRef & {ref: "op://cuenv-github/cloudflare/password"}
 				policies: [{allowTasks: ["docs.deploy", "docs.preview"]}]
 			}
 			CODECOV_TOKEN: schema.#OnePasswordRef & {ref: "op://cuenv-github/codecov/password"}
 			// Publishes the VS Code extension; only `vscode.publish` sees it.
 			VSCE_PAT: {
-				value: schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
+				value:    schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
 				policies: [{allowTasks: ["vscode.publish"]}]
 			}
 		}
@@ -185,9 +185,10 @@ schema.#Project & {
 	// `publish.github`. `cuenv release homebrew` writes the tap formula from them.
 	release: {
 		binary: "cuenv"
-		// Pull requests run neither macOS nor ARM, so a release commit must
-		// have passed these on main. `cuenv release check` reads them.
-		requiredWorkflows: ["cuenv-ci", "cuenv-darwin", "cuenv-arm"]
+		// Pull requests run x86_64-linux checks on Tartan, while macOS and ARM
+		// still run on GitHub Actions. `cuenv release check` verifies the
+		// required GitHub workflows on main.
+		requiredWorkflows: ["cuenv-darwin", "cuenv-arm"]
 		// Every crate shares one version, so `cuenv release prepare` writes the
 		// whole `release: X.Y.Z` commit.
 		packages: strategy: "fixed"
@@ -267,47 +268,34 @@ schema.#Project & {
 		}
 
 		pipelines: {
+			// Runs the sync-check suite on Tartan using a cuenv built from this
+			// checkout (see `tasks.tartan."sync-check"`).
 			"sync-check": {
+				providers:   ["tartan"]
+				environment: "sync-check"
 				when: {
 					branch:      "main"
 					pullRequest: true
 				}
-				provider: github: permissions: "id-token": "write"
-				tasks: [
-					_t.ci."sync-check",
-					_t.ci."release-rehearsal",
-					_t.ci."cue-publish-rehearsal",
-					_t.vscode.package,
-					scripts["ci-cache-hit-check"],
-					_t.ci."schema-docs-check",
-					_t.ci."schema-compat",
-					_t.ci."flake-source-check",
-				]
+				tasks: [_t.tartan."sync-check"]
 			}
 
-			ci: {
-				mode: "expanded"
-				when: {
-					branch:      "main"
-					pullRequest: true
-				}
-				provider: github: permissions: "id-token": "write"
-				tasks: [_t.checks]
-			}
-
-			// Every flake check, on Tartan, for every branch: pull requests land there.
-			// Its machines don't reach the binary cache, so they build from source.
+			// Every flake check, on Tartan, for every branch: replaces GitHub
+			// `cuenv-ci.yml`. Its machines don't reach the binary cache, so they
+			// build from source.
 			tartan: {
 				providers: ["tartan"]
-				tasks: [_t."flake-check"]
+				tasks:     [_t."flake-check"]
 			}
 
 			// `checks.audit` audits against the RustSec database pinned in
 			// flake.lock, so it stays reproducible and never catches an advisory
 			// published after the pin. This pipeline audits against the live
-			// database every day and on every push to main, so a new advisory
-			// turns main red the day it lands instead of whenever the pin moves.
+			// database every day and on every push to main on Tartan, so a new
+			// advisory turns main red the day it lands instead of whenever the
+			// pin moves.
 			advisories: {
+				providers: ["tartan"]
 				when: {
 					branch:    "main"
 					scheduled: "17 6 * * *"
@@ -317,9 +305,11 @@ schema.#Project & {
 			}
 
 			// Coverage-guided fuzzing of the parsers and secret redaction. Needs
-			// nightly Rust, so it runs nightly and on demand, never per pull request:
-			//   gh workflow run cuenv-fuzz.yml --ref <branch>
+			// nightly Rust, so it runs nightly and on demand on Tartan, never per
+			// pull request.
 			fuzz: {
+				providers:   ["tartan"]
+				environment: "fuzz"
 				when: {
 					scheduled: "43 3 * * *"
 					manual:    true
@@ -487,8 +477,8 @@ schema.#Project & {
 				// Reads the checkout's git history.
 				hermetic: false
 				command:  "cuenv"
-				args: ["release", "prepare", "--since", "HEAD~1", "--version", "99.99.99", "--dry-run"]
-				inputs: ["env.cue", "Cargo.toml"]
+				args:     ["release", "prepare", "--since", "HEAD~1", "--version", "99.99.99", "--dry-run"]
+				inputs:   ["env.cue", "Cargo.toml"]
 			}
 
 			// Rehearses the CUE module publish on every pull request with both
@@ -563,6 +553,67 @@ schema.#Project & {
 					"tests/schema-compat/**",
 				]
 			}
+
+			// Aggregates all eight sync-check tasks so `tartan.sync-check` can
+			// execute them in parallel with the checkout's own cuenv binary.
+			"sync-check-suite": schema.#Task & {
+				description: "Run all sync-check tasks"
+				hermetic:    false
+				dependsOn: [
+					_t.ci."sync-check",
+					_t.ci."release-rehearsal",
+					_t.ci."cue-publish-rehearsal",
+					_t.vscode.package,
+					scripts["ci-cache-hit-check"],
+					_t.ci."schema-docs-check",
+					_t.ci."schema-compat",
+					_t.ci."flake-source-check",
+				]
+				command: "true"
+			}
+		}
+
+		// --- Tartan ---
+		tartan: {
+			type: "group"
+
+			// Runs the sync-check suite with a cuenv built from this checkout.
+			// Tartan runners execute a forge-pinned cuenv (0.94.0), whereas
+			// sync-check rehearses the release and validates the commit's schema
+			// and generated files with the checkout's own binary.
+			"sync-check": schema.#Task & {
+				hermetic: false
+				script: """
+					#!/usr/bin/env bash
+					set -euo pipefail
+					# `ci.release-rehearsal` reads HEAD~1, which a shallow checkout lacks.
+					if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+						git fetch --quiet --deepen=1 \
+							|| echo "could not deepen the shallow checkout; ci.release-rehearsal will fail" >&2
+					fi
+					out="$(nix build .#cuenv --no-link --print-out-paths --accept-flake-config)"
+					export PATH="$out/bin:$PATH"
+					cuenv version
+					exec cuenv task ci.sync-check-suite
+					"""
+				inputs: list.Concat([
+					_flakeInputs,
+					_schemaDocsInputs,
+					[
+						"cuenv.lock",
+						"package.json",
+						"bun.lock",
+						"docs/package.json",
+						"integrations/*/package.json",
+						"integrations/vscode/**",
+						"scripts/check-schema-compat.sh",
+						"scripts/flake-drv-paths.sh",
+						"scripts/ci/cache-hit-check.sh",
+						"docs/src/showcase/**",
+						"tests/schema-compat/**",
+					],
+				])
+			}
 		}
 
 		// --- CI Check (flake-owned lint, tests, security) ---
@@ -576,14 +627,9 @@ schema.#Project & {
 		checks: {
 			type: "group"
 
-			// There is no `cuenv` check here on purpose. `checks.x86_64-linux.cuenv`
-			// is the same derivation as `packages.x86_64-linux.cuenv`, and the
-			// `sync-check` pipeline's bootstrap (`nix build .#cuenv`, because of
-			// `ci.cuenv.version: "self"`) builds and smoke-tests it on every trigger of
-			// this pipeline except a change to `cuenv-ci.yml` alone. Listing it here
-			// would compile the same derivation twice at once. If `sync-check` is
-			// narrowed or removed, or `ci.cuenv.source` stops being `nix`, list it
-			// here again.
+			// Kept for local per-check runs (`cuenv task checks.<name>`). On
+			// Tartan, the `tartan` pipeline runs `nix flake check` directly
+			// (which includes `checks.x86_64-linux.cuenv`).
 			audit: #nixBuild & {_checks: ["cuenv-audit"]}
 
 			bdd: #nixBuild & {_checks: ["cuenv-bdd"]}
@@ -858,8 +904,8 @@ schema.#Project & {
 			verify: schema.#Task & {
 				hermetic: false
 				command:  "cuenv"
-				args: ["release", "verify", "dist/linux-x64/cuenv", "dist/linux-arm64/cuenv", "dist/darwin-arm64/cuenv"]
-				inputs: ["dist/*/cuenv"]
+				args:     ["release", "verify", "dist/linux-x64/cuenv", "dist/linux-arm64/cuenv", "dist/darwin-arm64/cuenv"]
+				inputs:   ["dist/*/cuenv"]
 			}
 
 			// Uploads each verified binary as `cuenv-<target>` with its `.sha256`
@@ -889,8 +935,8 @@ schema.#Project & {
 				hermetic:  false
 				dependsOn: [_t.publish.verify]
 				command:   "cuenv"
-				args: ["release", "binaries", "--publish-only", "--backend", "github", "--dry-run", "--version", "0.99.99"]
-				inputs: ["dist/*/cuenv"]
+				args:      ["release", "binaries", "--publish-only", "--backend", "github", "--dry-run", "--version", "0.99.99"]
+				inputs:    ["dist/*/cuenv"]
 			}
 
 			cue: #cuenvRelease & {
@@ -1009,7 +1055,7 @@ schema.#Project & {
 			description: "Documentation site dev server (Astro)"
 			entrypoint: schema.#Command & {
 				command: "bash"
-				args: ["-c", "set -euo pipefail; bun install --frozen-lockfile; cd docs; exec bun run dev --host 127.0.0.1 --port 4321"]
+				args:    ["-c", "set -euo pipefail; bun install --frozen-lockfile; cd docs; exec bun run dev --host 127.0.0.1 --port 4321"]
 			}
 			ports: [{port: 4321}]
 			readiness: {
