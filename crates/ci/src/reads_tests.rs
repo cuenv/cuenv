@@ -1,7 +1,7 @@
 use super::{CheckoutAnchors, PipelineReads};
 use crate::affected::{AffectedProjects, ChangedInputs, compute_affected_tasks};
 use crate::configuration::{ConfigurationSources, ProjectInstance};
-use cuenv_core::manifest::{NixRuntime, Project, Runtime};
+use cuenv_core::manifest::{DevenvRuntime, NixRuntime, Project, Runtime};
 use cuenv_core::tasks::{Input, Task, TaskDependency, TaskNode};
 use cuenv_events::PipelineManifest;
 use std::collections::{HashMap, HashSet};
@@ -450,4 +450,94 @@ fn a_link_that_leaves_the_checkout_cannot_be_shown_unaffected() {
     track_links(&checkout, &[("apps/web/docs", "../../../../elsewhere")]);
     let said = checkout.manifest(&["test"]).always_runs.unwrap_or_default();
     assert!(said.contains("points outside the checkout"), "{said}");
+}
+
+fn nix_project(runtime: Runtime) -> Project {
+    let mut web = project("web", vec![("test", task(&["src/**"], &[]))]);
+    web.runtime = Some(runtime);
+    web
+}
+
+fn write(checkout: &Checkout, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let path = checkout.root.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    }
+}
+
+#[test]
+fn names_the_files_a_flake_imports() {
+    let checkout = Checkout::new(nix_project(Runtime::Nix(NixRuntime::default())));
+    write(
+        &checkout,
+        &[
+            (
+                "flake.nix",
+                "{ outputs = _: { shell = import ./nix/shell.nix; }; }",
+            ),
+            ("nix/shell.nix", "{ rust = ./toolchain.toml; }"),
+            ("nix/unrelated.nix", "{ }"),
+        ],
+    );
+    let manifest = checkout.manifest(&["test"]);
+    assert_eq!(manifest.always_runs, None, "{manifest:?}");
+    for file in [
+        "flake.nix",
+        "flake.lock",
+        "nix/shell.nix",
+        "nix/toolchain.toml",
+    ] {
+        assert!(names_file(&manifest, file), "{file}: {manifest:?}");
+    }
+    assert!(!names_file(&manifest, "nix/unrelated.nix"), "{manifest:?}");
+    assert!(!names_file(&manifest, "docs/index.md"), "{manifest:?}");
+}
+
+#[test]
+fn a_flake_that_reads_its_own_directory_reads_everything() {
+    let checkout = Checkout::new(nix_project(Runtime::Nix(NixRuntime::default())));
+    write(&checkout, &[("flake.nix", "{ src = ./.; }")]);
+    let manifest = checkout.manifest(&["test"]);
+    assert!(names_file(&manifest, "docs/index.md"), "{manifest:?}");
+}
+
+#[test]
+fn a_flake_that_cannot_be_listed_cannot_be_shown_unaffected() {
+    let checkout = Checkout::new(nix_project(Runtime::Nix(NixRuntime::default())));
+    write(
+        &checkout,
+        &[("flake.nix", r#"{ inputs.local.url = "path:../sibling"; }"#)],
+    );
+    let said = checkout.manifest(&["test"]).always_runs.unwrap_or_default();
+    assert!(said.contains("cannot be listed"), "{said}");
+}
+
+#[test]
+fn names_the_files_of_a_devenv_shell() {
+    let checkout = Checkout::new(nix_project(Runtime::Devenv(DevenvRuntime {
+        path: "shell".to_string(),
+    })));
+    write(
+        &checkout,
+        &[
+            (
+                "apps/web/shell/devenv.nix",
+                "{ imports = [ ../tools/extra.nix ]; }",
+            ),
+            ("apps/web/tools/extra.nix", "{ }"),
+        ],
+    );
+    let manifest = checkout.manifest(&["test"]);
+    assert_eq!(manifest.always_runs, None, "{manifest:?}");
+    for file in [
+        "apps/web/shell/devenv.nix",
+        "apps/web/shell/devenv.yaml",
+        "apps/web/shell/devenv.lock",
+        "apps/web/shell/devenv.local.nix",
+        "apps/web/tools/extra.nix",
+    ] {
+        assert!(names_file(&manifest, file), "{file}: {manifest:?}");
+    }
+    assert!(!names_file(&manifest, "apps/web/README.md"), "{manifest:?}");
 }

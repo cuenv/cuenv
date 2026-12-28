@@ -26,6 +26,8 @@ pub mod gc;
 pub mod imports;
 /// Pipeline intermediate representation and validation.
 pub mod ir;
+/// The files a Nix flake or a devenv shell reads, from its text.
+pub mod nix_reads;
 /// Pipeline phase types shared with emitters.
 pub mod phases;
 /// Resolve pipeline task references and matrix expansions.

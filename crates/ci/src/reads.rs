@@ -11,6 +11,7 @@
 use crate::affected::{CheckoutAnchors, collect_dag_tasks, node_dependency_names};
 use crate::compiler::input_filters;
 use crate::configuration::{ConfigurationSources, ProjectInstance};
+use crate::nix_reads::{self, NixReads, relative_inside};
 use crate::provider::git::Checkout;
 use cuenv_core::PlaceAnchor;
 use cuenv_core::manifest::{Project, Runtime};
@@ -20,7 +21,7 @@ use cuenv_hooks::Hook;
 use cuenv_task_exec::TaskIndex;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// The version of the manifest's meaning. A reader that does not know it must
 /// not rely on the manifest.
@@ -53,6 +54,7 @@ impl<S: BuildHasher> PipelineReads<'_, S> {
             always_runs: None,
             projects: HashSet::new(),
             external: HashSet::new(),
+            shells: HashSet::new(),
             indexes: HashMap::new(),
         };
         walk.configuration(self.project, self.project_root);
@@ -88,6 +90,8 @@ struct Walk<'reads, S> {
     projects: HashSet<PathBuf>,
     /// Tasks of other projects already walked, as `#project:task`.
     external: HashSet<String>,
+    /// Directories whose Nix shell is already read.
+    shells: HashSet<PathBuf>,
     indexes: HashMap<String, Option<TaskIndex>>,
 }
 
@@ -180,29 +184,71 @@ impl<S: BuildHasher> Walk<'_, S> {
         }
     }
 
-    /// Add the flake files a Nix runtime can resolve to.
+    /// Add the files a Nix or devenv runtime reads.
     fn nix_runtime(&mut self, project: &Project, project_root: &Path) {
-        let Some(Runtime::Nix(runtime)) = &project.runtime else {
-            return;
-        };
-        if !(runtime.flake.is_empty() || runtime.flake == ".") {
-            self.always(format!(
-                "nothing says which files the flake '{}' is made of",
-                runtime.flake
-            ));
-            return;
+        match &project.runtime {
+            Some(Runtime::Nix(runtime)) => {
+                if !(runtime.flake.is_empty() || runtime.flake == ".") {
+                    self.always(format!(
+                        "nothing says which files the flake '{}' is made of",
+                        runtime.flake
+                    ));
+                    return;
+                }
+                self.flake_files(project_root);
+            }
+            Some(Runtime::Devenv(runtime)) => {
+                match relative_inside(project_root, Path::new(&runtime.path)) {
+                    Some(directory) => self.devenv_files(&directory),
+                    None => self.always("the devenv shell is outside the checkout".to_string()),
+                }
+            }
+            _ => {}
         }
-        self.flake_files(project_root);
     }
 
     /// Add the flake files of every directory from `directory` up to the root
     /// of the checkout, since a nearer flake would take over from the one in
-    /// use.
+    /// use, and what those flakes read.
     fn flake_files(&mut self, directory: &Path) {
-        for ancestor in directory.ancestors() {
+        let directories: Vec<PathBuf> = directory.ancestors().map(Path::to_path_buf).collect();
+        for ancestor in &directories {
             for file in ["flake.nix", "flake.lock"] {
                 self.paths.insert(slashes(&ancestor.join(file)));
             }
+        }
+        if self.shells.insert(directory.to_path_buf()) {
+            let reads = nix_reads::flakes(self.reads.checkout_root, &directories);
+            self.shell_reads(reads);
+        }
+    }
+
+    /// Add the files of a devenv shell: its configuration and what that
+    /// reads.
+    fn devenv_files(&mut self, directory: &Path) {
+        for file in [
+            "devenv.nix",
+            "devenv.yaml",
+            "devenv.lock",
+            "devenv.local.nix",
+            "devenv.local.yaml",
+        ] {
+            self.paths.insert(slashes(&directory.join(file)));
+        }
+        if self.shells.insert(directory.to_path_buf()) {
+            let reads = nix_reads::devenv(self.reads.checkout_root, directory);
+            self.shell_reads(reads);
+        }
+    }
+
+    fn shell_reads(&mut self, reads: NixReads) {
+        for path in &reads.paths {
+            self.paths.extend(input_filters(None, &slashes(path)));
+        }
+        if let Some(reason) = reads.unknown {
+            self.always(format!(
+                "what the Nix shell reads cannot be listed: {reason}"
+            ));
         }
     }
 
@@ -357,26 +403,6 @@ impl<S: BuildHasher> Walk<'_, S> {
             }
         }
     }
-}
-
-/// `relative` joined to `directory`, both relative to the root of the
-/// checkout, with `.` and `..` resolved; `None` when it leaves the checkout or
-/// is absolute.
-fn relative_inside(directory: &Path, relative: &Path) -> Option<PathBuf> {
-    let mut joined = directory.to_path_buf();
-    for component in relative.components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(part) => joined.push(part),
-            Component::ParentDir => {
-                if !joined.pop() {
-                    return None;
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    Some(joined)
 }
 
 /// Whether a hook activates a Nix flake's development shell, which reads the
