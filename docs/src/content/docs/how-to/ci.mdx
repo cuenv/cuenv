@@ -653,13 +653,14 @@ with "No tasks to execute" even though every member passed. A Tartan runner
 starts a pinned cuenv, so list the group's members as the pipeline's tasks
 until its pin is current.
 
-A pipeline whose tasks need the cuenv of the commit under test cannot run on a
-pinned cuenv either. cuenv's own `sync-check` pipeline rehearses the release and
-checks the schema of the commit, so on Tartan the `tartan-sync-check` pipeline
-runs one task that builds the checkout's cuenv with `nix build .#cuenv` and runs
-`cuenv ci --pipeline sync-check --all` with it. It needs Nix on the runner and
-the cache that holds the build, and it deepens a shallow checkout by one commit
-because the release rehearsal reads the parent commit.
+In this repository, the `tartan` (full `nix flake check`), `sync-check`,
+`advisories`, and `fuzz` pipelines run natively on Tartan (`cuenv-build`).
+Because Tartan runners execute a forge-pinned `cuenv` binary, `sync-check`
+builds the checkout's own `cuenv` with `nix build .#cuenv` and runs
+`cuenv task ci.sync-check-suite`, deepening a shallow checkout by one commit so
+`ci.release-rehearsal` can read `HEAD~1`. `advisories` and `fuzz` run on
+Tartan schedules and on demand (`sync-check` and `fuzz` declare secretless
+egress environments in `tartan.cue`).
 
 ### Workflow run name, permissions, and concurrency
 

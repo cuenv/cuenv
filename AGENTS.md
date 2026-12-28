@@ -85,8 +85,9 @@ Full root flake check is required when any of these are true:
 
 Release-only version bumps are the exception to the release trigger when `HEAD`
 matches the already-green `origin/main` commit. `main` is green only when
-`cuenv-ci`, `cuenv-darwin`, and `cuenv-arm` all pass, because pull requests run
-neither macOS nor ARM jobs.
+Tartan's `tartan` and `sync-check` pipelines and GitHub's `cuenv-darwin` and
+`cuenv-arm` workflows all pass, because pull requests run neither macOS nor
+ARM jobs.
 For those cuts, skip local test
 execution and the full root flake check. `cuenv release check` verifies the
 version across `Cargo.toml` and every `Cargo.lock`; also run locked Cargo
@@ -264,7 +265,7 @@ nix flake check -L --accept-flake-config
 Use cuenv's own release commands; do not edit versions by hand.
 
 1. `cuenv release prepare --version X.Y.Z` (or `cuenv task release.prepare -- --version X.Y.Z`) from a clean checkout of `main`. It commits `release: X.Y.Z` on `release/X.Y.Z`: `[workspace.package]`, the internal `[workspace.dependencies]`, every `Cargo.lock` including `apps/cuetty`, and a draft `docs/releases/X.Y.Z.md` (its Deprecations section comes from `docs/releases/unreleased.md`, and `tests/schema-compat/testdata/released/` becomes a copy of the stable fixtures for X.Y.Z). Without `--version` it bumps from the conventional commits. Edit the notes, push the branch, and squash-merge the PR with the title `release: X.Y.Z`.
-2. `cuenv release check` (or `cuenv task release.check`) on the merge commit of `main`. It requires `cuenv-ci`, `cuenv-darwin` and `cuenv-arm` to have passed (`release.requiredWorkflows`), the versions to agree, the release notes to exist and the tag to be free. When it passes, give David the tag and publish command.
+2. `cuenv release check` (or `cuenv task release.check`) on the merge commit of `main`. It requires `cuenv-darwin` and `cuenv-arm` to have passed on GitHub Actions (`release.requiredWorkflows`), the versions to agree, the release notes to exist and the tag to be free. Confirm Tartan's `tartan` and `sync-check` checks passed on that commit too. When it passes, give David the tag and publish command.
 3. Sessions cannot push tags or create releases. David tags and publishes. The `release` workflow builds the binaries, runs `cuenv release verify` on them (a binary that links into `/nix/store` or anywhere outside the system is refused before upload), uploads them, publishes the CUE module, and runs `cuenv release homebrew`.
 
 Rules the commands enforce or leave to you:
