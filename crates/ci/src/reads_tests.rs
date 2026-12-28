@@ -269,3 +269,101 @@ fn a_cleanup_that_does_not_resolve_cannot_be_shown_unaffected() {
     let said = manifest.always_runs.clone().unwrap_or_default();
     assert!(said.contains("does not resolve"), "{manifest:?}");
 }
+
+fn hook(command: &str, inputs: &[&str]) -> cuenv_hooks::Hook {
+    cuenv_hooks::Hook {
+        order: 100,
+        propagate: false,
+        command: command.to_string(),
+        args: Vec::new(),
+        dir: None,
+        inputs: inputs.iter().map(ToString::to_string).collect(),
+        source: None,
+    }
+}
+
+fn with_hooks(mut project: Project, hooks: Vec<(&str, cuenv_hooks::Hook)>) -> Project {
+    let on_enter = hooks
+        .into_iter()
+        .map(|(name, hook)| (name.to_string(), hook))
+        .collect();
+    project.hooks = Some(cuenv_hooks::Hooks {
+        on_enter: Some(on_enter),
+        ..Default::default()
+    });
+    project
+}
+
+#[test]
+fn names_what_an_on_enter_hook_reads() {
+    let mut script = hook("sh", &["hook.sh", "hook.cfg"]);
+    script.dir = Some("tools".to_string());
+    let web = with_hooks(
+        project("web", vec![("test", task(&["src/**"], &[]))]),
+        vec![("script", script)],
+    );
+    let manifest = Checkout::new(web).manifest(&["test"]);
+    assert_eq!(manifest.always_runs, None);
+    for file in ["apps/web/tools/hook.sh", "apps/web/tools/hook.cfg"] {
+        assert!(names_file(&manifest, file), "{file}: {manifest:?}");
+    }
+    assert!(!names_file(&manifest, "apps/web/hook.sh"), "{manifest:?}");
+}
+
+#[test]
+fn a_hook_with_no_inputs_cannot_be_shown_unaffected() {
+    let web = with_hooks(
+        project("web", vec![("test", task(&["src/**"], &[]))]),
+        vec![("script", hook("sh", &[]))],
+    );
+    let said = Checkout::new(web).manifest(&["test"]).always_runs;
+    assert!(said.is_some_and(|said| said.contains("hook 'script' declares no inputs")),);
+}
+
+#[test]
+fn a_hook_that_leaves_the_checkout_cannot_be_shown_unaffected() {
+    let mut outside = hook("sh", &["x"]);
+    outside.dir = Some("../../../..".to_string());
+    let web = with_hooks(
+        project("web", vec![("test", task(&["src/**"], &[]))]),
+        vec![("outside", outside)],
+    );
+    let said = Checkout::new(web).manifest(&["test"]).always_runs;
+    assert!(said.is_some_and(|said| said.contains("outside the checkout")));
+}
+
+#[test]
+fn a_hook_that_activates_a_flake_reads_the_flakes_above() {
+    let mut flake = hook("nix", &[]);
+    flake.args = vec!["print-dev-env".to_string()];
+    let web = with_hooks(
+        project("web", vec![("test", task(&["src/**"], &[]))]),
+        vec![("nix", flake)],
+    );
+    let manifest = Checkout::new(web).manifest(&["test"]);
+    assert_eq!(manifest.always_runs, None);
+    for file in ["apps/web/flake.nix", "apps/flake.lock", "flake.nix"] {
+        assert!(names_file(&manifest, file), "{file}: {manifest:?}");
+    }
+}
+
+#[test]
+fn only_the_hooks_that_propagate_reach_the_projects_below() {
+    let web = project("web", vec![("test", task(&["src/**"], &[]))]);
+    let mut checkout = Checkout::new(web);
+    let mut propagating = hook("sh", &["propagated.cfg"]);
+    propagating.propagate = true;
+    let root = with_hooks(
+        project("root", Vec::new()),
+        vec![
+            ("propagating", propagating),
+            ("local", hook("sh", &["local.cfg"])),
+        ],
+    );
+    checkout
+        .projects
+        .insert("root".to_string(), (PathBuf::new(), root));
+    let manifest = checkout.manifest(&["test"]);
+    assert!(names_file(&manifest, "propagated.cfg"), "{manifest:?}");
+    assert!(!names_file(&manifest, "local.cfg"), "{manifest:?}");
+}

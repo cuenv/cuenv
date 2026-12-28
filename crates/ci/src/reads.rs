@@ -15,10 +15,11 @@ use cuenv_core::PlaceAnchor;
 use cuenv_core::manifest::{Project, Runtime};
 use cuenv_core::tasks::{InputPattern, Task, TaskNode};
 use cuenv_events::PipelineManifest;
+use cuenv_hooks::Hook;
 use cuenv_task_exec::TaskIndex;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The version of the manifest's meaning. A reader that does not know it must
 /// not rely on the manifest.
@@ -116,11 +117,67 @@ impl<S: BuildHasher> Walk<'_, S> {
             Err(error) => self.always(error.to_string()),
         }
         self.nix_runtime(project, project_root);
+        self.hooks(project, project_root);
     }
 
-    /// Add the flake files a Nix runtime can resolve to: those of every
-    /// directory from the project up to the root of the checkout, since a
-    /// nearer flake would take over from the one in use.
+    /// Add what the `onEnter` hooks of a project read. `cuenv ci` runs the
+    /// project's own hooks and the hooks of the projects above it that
+    /// propagate, before the project's tasks, and the environment they
+    /// produce is the tasks' environment.
+    ///
+    /// A hook is a command that can read anything, so, like a task, it is
+    /// trusted to have declared the files it reads in its `inputs`; one that
+    /// declares none cannot be shown unaffected.
+    fn hooks(&mut self, project: &Project, project_root: &Path) {
+        let mut hooks: Vec<(PathBuf, String, Hook)> = project
+            .on_enter_hooks_map()
+            .into_iter()
+            .map(|(name, hook)| (project_root.to_path_buf(), name, hook))
+            .collect();
+        for (directory, ancestor) in self.reads.anchors.projects.values() {
+            if directory != project_root && project_root.starts_with(directory) {
+                hooks.extend(
+                    ancestor
+                        .on_enter_hooks_map()
+                        .into_iter()
+                        .filter(|(_, hook)| hook.propagate)
+                        .map(|(name, hook)| (directory.clone(), name, hook)),
+                );
+            }
+        }
+        hooks.sort_by(|left, right| (&left.0, &left.1).cmp(&(&right.0, &right.1)));
+        for (owner, name, hook) in hooks {
+            self.hook(&owner, &name, &hook);
+        }
+    }
+
+    fn hook(&mut self, owner: &Path, name: &str, hook: &Hook) {
+        let Some(directory) = relative_inside(owner, hook.dir.as_deref().unwrap_or(".")) else {
+            self.always(format!("hook '{name}' runs outside the checkout"));
+            return;
+        };
+        if runs_nix_dev_environment(hook) {
+            self.flake_files(&directory);
+        }
+        if hook.inputs.is_empty() {
+            if !runs_nix_dev_environment(hook) {
+                self.always(format!("hook '{name}' declares no inputs"));
+            }
+            return;
+        }
+        for input in &hook.inputs {
+            if cuenv_core::unmatchable_pattern(input).is_some() {
+                self.always(format!(
+                    "input '{input}' of hook '{name}' cannot be compared with changed files"
+                ));
+                continue;
+            }
+            self.paths
+                .extend(input_filters(Some(&slashes(&directory)), input));
+        }
+    }
+
+    /// Add the flake files a Nix runtime can resolve to.
     fn nix_runtime(&mut self, project: &Project, project_root: &Path) {
         let Some(Runtime::Nix(runtime)) = &project.runtime else {
             return;
@@ -132,9 +189,16 @@ impl<S: BuildHasher> Walk<'_, S> {
             ));
             return;
         }
-        for directory in project_root.ancestors() {
+        self.flake_files(project_root);
+    }
+
+    /// Add the flake files of every directory from `directory` up to the root
+    /// of the checkout, since a nearer flake would take over from the one in
+    /// use.
+    fn flake_files(&mut self, directory: &Path) {
+        for ancestor in directory.ancestors() {
             for file in ["flake.nix", "flake.lock"] {
-                self.paths.insert(slashes(&directory.join(file)));
+                self.paths.insert(slashes(&ancestor.join(file)));
             }
         }
     }
@@ -228,6 +292,32 @@ impl<S: BuildHasher> Walk<'_, S> {
             }
         }
     }
+}
+
+/// `relative` joined to `directory`, both relative to the root of the
+/// checkout, with `.` and `..` resolved; `None` when it leaves the checkout or
+/// is absolute.
+fn relative_inside(directory: &Path, relative: &str) -> Option<PathBuf> {
+    let mut joined = directory.to_path_buf();
+    for component in Path::new(relative).components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => joined.push(part),
+            Component::ParentDir => {
+                if !joined.pop() {
+                    return None;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(joined)
+}
+
+/// Whether a hook activates a Nix flake's development shell, which reads the
+/// flake in its directory.
+fn runs_nix_dev_environment(hook: &Hook) -> bool {
+    hook.command == "nix" && hook.args.first().is_some_and(|arg| arg == "print-dev-env")
 }
 
 fn slashes(path: &Path) -> String {
