@@ -367,3 +367,87 @@ fn only_the_hooks_that_propagate_reach_the_projects_below() {
     assert!(names_file(&manifest, "propagated.cfg"), "{manifest:?}");
     assert!(!names_file(&manifest, "local.cfg"), "{manifest:?}");
 }
+
+/// Track a symbolic link in the repository at the root of `checkout`, as a
+/// commit would, with the link on disk too.
+#[cfg(unix)]
+fn track_links(checkout: &Checkout, links: &[(&str, &str)]) {
+    let root = checkout.root.path();
+    let repository = gix::init(root).expect("repository");
+    let mut editor = repository
+        .edit_tree(repository.empty_tree().id)
+        .expect("editor");
+    for (link, target) in links {
+        let path = root.join(link);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::os::unix::fs::symlink(target, &path).expect("symlink");
+        let blob = repository.write_blob(target.as_bytes()).expect("blob");
+        editor
+            .upsert(*link, gix::object::tree::EntryKind::Link, blob)
+            .expect("upsert");
+    }
+    let tree = editor.write().expect("tree");
+    repository
+        .index_from_tree(&tree)
+        .expect("index")
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::default(),
+        )
+        .expect("write index");
+}
+
+#[cfg(unix)]
+#[test]
+fn names_what_a_link_it_reads_through_points_at() {
+    let web = project(
+        "web",
+        vec![
+            ("test", task(&["docs/**"], &[])),
+            ("deep", task(&["guide/page.md"], &[])),
+            ("other", task(&["src/**"], &[])),
+        ],
+    );
+    let checkout = Checkout::new(web);
+    track_links(
+        &checkout,
+        &[
+            ("apps/web/docs", "../../manuals"),
+            ("manuals/guide", "../handbook/chapters"),
+            ("apps/web/guide", "../../manuals/guide"),
+            ("apps/web/unread", "../../unrelated"),
+        ],
+    );
+    let manifest = checkout.manifest(&["test"]);
+    assert_eq!(manifest.always_runs, None, "{manifest:?}");
+    // The link, and what it points at, and what a link there points at.
+    for file in [
+        "apps/web/docs/a.md",
+        "manuals/a.md",
+        "manuals/guide/a.md",
+        "handbook/chapters/a.md",
+    ] {
+        assert!(names_file(&manifest, file), "{file}: {manifest:?}");
+    }
+    // Links nothing reads through stay out.
+    assert!(!names_file(&manifest, "unrelated/a.md"), "{manifest:?}");
+
+    let manifest = checkout.manifest(&["deep"]);
+    for file in ["manuals/guide/page.md", "handbook/chapters/page.md"] {
+        assert!(names_file(&manifest, file), "{file}: {manifest:?}");
+    }
+    assert!(!names_file(&manifest, "manuals/other.md"), "{manifest:?}");
+
+    let manifest = checkout.manifest(&["other"]);
+    assert!(!names_file(&manifest, "manuals/a.md"), "{manifest:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leaves_the_checkout_cannot_be_shown_unaffected() {
+    let web = project("web", vec![("test", task(&["docs/**"], &[]))]);
+    let checkout = Checkout::new(web);
+    track_links(&checkout, &[("apps/web/docs", "../../../../elsewhere")]);
+    let said = checkout.manifest(&["test"]).always_runs.unwrap_or_default();
+    assert!(said.contains("points outside the checkout"), "{said}");
+}

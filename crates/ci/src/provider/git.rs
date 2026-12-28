@@ -297,6 +297,19 @@ impl Checkout {
         Ok(paths.into_iter().collect())
     }
 
+    /// Every symbolic link the index tracks, from the root.
+    #[must_use]
+    pub fn tracked_links(&self) -> Vec<PathBuf> {
+        self.repository().index_or_empty().map_or_default(|index| {
+            index
+                .entries()
+                .iter()
+                .filter(|entry| entry.mode == gix::index::entry::Mode::SYMLINK)
+                .map(|entry| path(entry.path(&index)))
+                .collect()
+        })
+    }
+
     /// Every file the index tracks: `git ls-files` from the root.
     #[must_use]
     pub fn tracked_files(&self) -> Vec<PathBuf> {

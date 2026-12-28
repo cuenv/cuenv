@@ -11,6 +11,7 @@
 use crate::affected::{CheckoutAnchors, collect_dag_tasks, node_dependency_names};
 use crate::compiler::input_filters;
 use crate::configuration::{ConfigurationSources, ProjectInstance};
+use crate::provider::git::Checkout;
 use cuenv_core::PlaceAnchor;
 use cuenv_core::manifest::{Project, Runtime};
 use cuenv_core::tasks::{InputPattern, Task, TaskNode};
@@ -66,6 +67,7 @@ impl<S: BuildHasher> PipelineReads<'_, S> {
             }
             Err(error) => walk.always(format!("the project's tasks cannot be indexed: {error}")),
         }
+        walk.links();
         PipelineManifest {
             format: MANIFEST_FORMAT,
             cuenv_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -152,7 +154,8 @@ impl<S: BuildHasher> Walk<'_, S> {
     }
 
     fn hook(&mut self, owner: &Path, name: &str, hook: &Hook) {
-        let Some(directory) = relative_inside(owner, hook.dir.as_deref().unwrap_or(".")) else {
+        let Some(directory) = relative_inside(owner, Path::new(hook.dir.as_deref().unwrap_or(".")))
+        else {
             self.always(format!("hook '{name}' runs outside the checkout"));
             return;
         };
@@ -201,6 +204,68 @@ impl<S: BuildHasher> Walk<'_, S> {
                 self.paths.insert(slashes(&ancestor.join(file)));
             }
         }
+    }
+
+    /// Add what the symbolic links that the paths so far reach through point
+    /// at. Git reports a change to a file where the file is, not under the
+    /// links that lead to it, so a task that reads `docs/**` through a link
+    /// `docs -> ../shared` reads `shared/**` too.
+    ///
+    /// Only links the repository tracks are followed: others are made by
+    /// what runs, and only what is checked out can be read.
+    fn links(&mut self) {
+        if self.paths.contains("**") {
+            return;
+        }
+        let Some(checkout) = Checkout::around(self.reads.checkout_root) else {
+            return;
+        };
+        let links = checkout.tracked_links();
+        let mut followed = BTreeSet::new();
+        loop {
+            let mut added = false;
+            for link in &links {
+                if followed.contains(link) || !self.reaches(link) {
+                    continue;
+                }
+                followed.insert(link.clone());
+                let Some(target) = self.link_target(link) else {
+                    self.always(format!(
+                        "the link '{}' points outside the checkout",
+                        slashes(link)
+                    ));
+                    continue;
+                };
+                for filter in input_filters(None, &slashes(&target)) {
+                    added |= self.paths.insert(filter);
+                }
+            }
+            if !added {
+                return;
+            }
+        }
+    }
+
+    /// Whether a path of the manifest is, is under, or leads through `link`.
+    fn reaches(&self, link: &Path) -> bool {
+        let link = slashes(link);
+        self.paths.iter().any(|path| {
+            let directory = path.strip_suffix("/**").unwrap_or(path);
+            link == directory
+                || link.starts_with(&format!("{directory}/"))
+                || directory.starts_with(&format!("{link}/"))
+        })
+    }
+
+    /// Where `link` points, relative to the root of the checkout; `None` when
+    /// that is outside it or cannot be read.
+    fn link_target(&self, link: &Path) -> Option<PathBuf> {
+        let text = std::fs::read_link(self.reads.checkout_root.join(link)).ok()?;
+        if text.is_absolute() {
+            let root = std::fs::canonicalize(self.reads.checkout_root).ok()?;
+            return text.strip_prefix(root).ok().map(Path::to_path_buf);
+        }
+        relative_inside(link.parent()?, &text)
     }
 
     /// Add what the node `name` of the project in `project_root` reads, and
@@ -297,9 +362,9 @@ impl<S: BuildHasher> Walk<'_, S> {
 /// `relative` joined to `directory`, both relative to the root of the
 /// checkout, with `.` and `..` resolved; `None` when it leaves the checkout or
 /// is absolute.
-fn relative_inside(directory: &Path, relative: &str) -> Option<PathBuf> {
+fn relative_inside(directory: &Path, relative: &Path) -> Option<PathBuf> {
     let mut joined = directory.to_path_buf();
-    for component in Path::new(relative).components() {
+    for component in relative.components() {
         match component {
             Component::CurDir => {}
             Component::Normal(part) => joined.push(part),
