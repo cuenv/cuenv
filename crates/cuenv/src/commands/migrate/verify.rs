@@ -507,8 +507,11 @@ pub(super) fn copy_module(from: &Path, to: &Path, overrides: &Overrides) -> std:
         let in_module_dir = relative.starts_with("cue.mod");
         let is_cue = relative.extension().is_some_and(|ext| ext == "cue");
         if !(in_module_dir || is_cue) {
-            // Files that CUE embeds are read through a link.
-            link_file(entry.path(), &target)?;
+            // Files that CUE embeds are read from the scratch copy. The evaluator
+            // refuses an embedded file that is a link out of the module, so
+            // this is a hard link where the filesystem allows one, a copy where
+            // not.
+            share_file(entry.path(), &target)?;
             continue;
         }
         let key = relative.to_string_lossy().replace('\\', "/");
@@ -550,12 +553,6 @@ pub(super) fn copy_cue_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-fn link_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(from, to)
-}
-
-#[cfg(not(unix))]
-fn link_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::copy(from, to).map(|_| ())
+fn share_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to).or_else(|_| std::fs::copy(from, to).map(|_| ()))
 }

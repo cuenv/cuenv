@@ -569,3 +569,16 @@ fn a_module_that_lists_both_majors_is_migrated_and_repaired() {
     assert!(!text.contains("@v0"), "{text}");
     assert!(text.contains("@v1"), "{text}");
 }
+
+#[test]
+fn a_module_that_embeds_a_file_migrates_and_verifies() {
+    // The scratch copy the verification evaluates must hold the embedded file
+    // itself: the evaluator refuses one that is a link out of the module.
+    let project = format!(
+        "@extern(embed)\n\n{OLD_PROJECT}\n_notes: string @embed(file=notes.txt, type=text)\n"
+    );
+    let dir = module(&[("env.cue", project.as_str()), ("notes.txt", "hello\n")]);
+    let outcome = run(&dir, DryRun::No);
+    assert!(!outcome.incomplete, "{}", outcome.report);
+    assert!(outcome.report.contains("verified:"), "{}", outcome.report);
+}
