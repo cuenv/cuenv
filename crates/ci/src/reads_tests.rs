@@ -226,3 +226,46 @@ fn says_when_nothing_can_show_the_pipeline_unaffected() {
             .is_some_and(|said| said.contains("./nix"))
     );
 }
+
+/// `test` with `cleanup` tasks, which run after it whether it passed or not.
+fn with_cleanup(inputs: &[&str], cleanup: &[&str]) -> TaskNode {
+    let TaskNode::Task(mut task) = task(inputs, &[]) else {
+        unreachable!("task() builds a task");
+    };
+    task.cleanup = cleanup
+        .iter()
+        .map(|name| TaskDependency::from_name(*name))
+        .collect();
+    TaskNode::Task(task)
+}
+
+#[test]
+fn names_what_a_cleanup_task_reads() {
+    let web = project(
+        "web",
+        vec![
+            ("test", with_cleanup(&["src/**"], &["down", "#ui:build"])),
+            ("down", task(&["down.cfg"], &[])),
+            ("other", task(&["other/**"], &[])),
+        ],
+    );
+    let checkout = Checkout::new(web);
+    let manifest = checkout.manifest(&["test"]);
+    assert_eq!(manifest.always_runs, None);
+    for file in ["apps/web/down.cfg", "libs/ui/src/button.ts"] {
+        assert!(checkout.selects(&["test"], file), "cuenv ignores {file}");
+        assert!(names_file(&manifest, file), "{file}: {manifest:?}");
+    }
+    assert!(!names_file(&manifest, "apps/web/other/x"), "{manifest:?}");
+}
+
+#[test]
+fn a_cleanup_that_does_not_resolve_cannot_be_shown_unaffected() {
+    let web = project(
+        "web",
+        vec![("test", with_cleanup(&["src/**"], &["missing"]))],
+    );
+    let manifest = Checkout::new(web).manifest(&["test"]);
+    let said = manifest.always_runs.clone().unwrap_or_default();
+    assert!(said.contains("does not resolve"), "{manifest:?}");
+}

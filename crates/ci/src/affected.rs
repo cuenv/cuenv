@@ -587,11 +587,19 @@ impl<S: BuildHasher> ReachWalk<'_, S> {
 /// A group or a sequence is selected as a whole, so what any of its members
 /// depends on can affect it: the group's own `dependsOn`, and those of every
 /// child, step and nested group.
+///
+/// A task's cleanup tasks count too: they are not run before it, but they
+/// run with it, and the run fails when one of them does.
 pub(crate) fn node_dependency_names(node: &TaskNode) -> BTreeSet<String> {
+    let cleanups = match node {
+        TaskNode::Task(task) => task.cleanup_names().map(str::to_string).collect(),
+        TaskNode::Group(_) | TaskNode::Sequence(_) => Vec::new(),
+    };
     let own = node
         .depends_on()
         .iter()
-        .map(|dependency| dependency.task_name().to_string());
+        .map(|dependency| dependency.task_name().to_string())
+        .chain(cleanups);
     let nested: Vec<&TaskNode> = match node {
         TaskNode::Task(_) => Vec::new(),
         TaskNode::Group(group) => group.children.values().collect(),
