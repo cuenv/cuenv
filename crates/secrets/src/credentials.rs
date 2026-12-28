@@ -276,6 +276,7 @@ mod tests {
             "VAULT_TOKEN",
             "CUENV_SECRET_SALT",
             "CUENV_SECRET_SALT_PREV",
+            "TARTAN_ID_TOKEN_SECRET",
         ] {
             assert!(is_resolver_credential(name), "{name}");
             assert!(is_resolver_environment_variable(name), "{name}");
