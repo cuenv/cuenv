@@ -2,7 +2,7 @@ use super::{CheckoutAnchors, PipelineReads};
 use crate::affected::{AffectedProjects, ChangedInputs, compute_affected_tasks};
 use crate::configuration::{ConfigurationSources, ProjectInstance};
 use cuenv_core::manifest::{DevenvRuntime, NixRuntime, Project, Runtime};
-use cuenv_core::tasks::{Input, Task, TaskDependency, TaskNode};
+use cuenv_core::tasks::{Hermetic, Input, Task, TaskDependency, TaskNode};
 use cuenv_events::PipelineManifest;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -540,4 +540,69 @@ fn names_the_files_of_a_devenv_shell() {
         assert!(names_file(&manifest, file), "{file}: {manifest:?}");
     }
     assert!(!names_file(&manifest, "apps/web/README.md"), "{manifest:?}");
+}
+
+/// A task that runs `command`, in the real project directory unless it is
+/// hermetic.
+fn running(command: &str, hermetic: Hermetic) -> TaskNode {
+    let TaskNode::Task(mut task) = task(&["src/**"], &[]) else {
+        unreachable!("task() builds a task");
+    };
+    task.command = command.to_string();
+    task.hermetic = hermetic;
+    TaskNode::Task(task)
+}
+
+#[test]
+fn names_the_workspace_files_a_package_manager_task_looks_for() {
+    for (command, markers) in [
+        (
+            "npm",
+            vec!["apps/web/package.json", "apps/package.json", "package.json"],
+        ),
+        (
+            "bun",
+            vec!["apps/web/package.json", "apps/package.json", "package.json"],
+        ),
+        (
+            "pnpm",
+            vec![
+                "apps/web/pnpm-workspace.yaml",
+                "apps/pnpm-workspace.yaml",
+                "pnpm-workspace.yaml",
+            ],
+        ),
+        (
+            "cargo",
+            vec!["apps/web/Cargo.toml", "apps/Cargo.toml", "Cargo.toml"],
+        ),
+        (
+            "deno",
+            vec!["apps/web/deno.json", "apps/deno.json", "deno.json"],
+        ),
+    ] {
+        let checkout = Checkout::new(project(
+            "web",
+            vec![("install", running(command, Hermetic::Enabled(false)))],
+        ));
+        let manifest = checkout.manifest(&["install"]);
+        for marker in markers {
+            assert!(
+                names_file(&manifest, marker),
+                "{command}: {marker}: {manifest:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_task_that_does_not_look_for_a_workspace_reads_no_workspace_files() {
+    for node in [
+        running("npm", Hermetic::Enabled(true)),
+        running("echo", Hermetic::Enabled(false)),
+    ] {
+        let checkout = Checkout::new(project("web", vec![("install", node)]));
+        let manifest = checkout.manifest(&["install"]);
+        assert!(!names_file(&manifest, "package.json"), "{manifest:?}");
+    }
 }

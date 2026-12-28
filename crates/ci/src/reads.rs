@@ -19,6 +19,7 @@ use cuenv_core::tasks::{InputPattern, Task, TaskNode};
 use cuenv_events::PipelineManifest;
 use cuenv_hooks::Hook;
 use cuenv_task_exec::TaskIndex;
+use cuenv_workspaces::PackageManager;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
@@ -365,10 +366,46 @@ impl<S: BuildHasher> Walk<'_, S> {
                 )),
             }
         }
+        self.workspace_markers(project_root, task);
         // What a task reads from another task changes with that task, which
         // it depends on.
         if !declared && task.iter_task_output_names().next().is_none() {
             self.always(format!("task '{name}' declares no inputs"));
+        }
+    }
+
+    /// Add the files a task looks at to find its workspace root.
+    ///
+    /// A task that is not hermetic and runs a package manager, in a project of
+    /// its own rather than a directory it was given, runs in the nearest
+    /// directory above the project that the package manager calls a workspace
+    /// root: one with a `package.json` that lists `workspaces`, a
+    /// `pnpm-workspace.yaml`, a `Cargo.toml` with a `[workspace]` table, or a
+    /// `deno.json` with a `workspace`. Adding such a file to a directory above
+    /// the project moves where the task runs, so every directory from the
+    /// project up to the root of the checkout contributes its marker file.
+    fn workspace_markers(&mut self, project_root: &Path, task: &Task) {
+        if task.directory.is_some()
+            || task.source.is_some()
+            || task.project_root.is_some()
+            || task.is_hermetic()
+        {
+            return;
+        }
+        let Some(manager) = cuenv_workspaces::detect_from_command(&task.command) else {
+            return;
+        };
+        let marker = match manager {
+            PackageManager::Npm
+            | PackageManager::Bun
+            | PackageManager::YarnClassic
+            | PackageManager::YarnModern => "package.json",
+            PackageManager::Pnpm => "pnpm-workspace.yaml",
+            PackageManager::Cargo => "Cargo.toml",
+            PackageManager::Deno => "deno.json",
+        };
+        for directory in project_root.ancestors() {
+            self.paths.insert(slashes(&directory.join(marker)));
         }
     }
 
